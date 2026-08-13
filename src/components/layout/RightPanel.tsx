@@ -1,0 +1,865 @@
+import React from 'react';
+import {
+  FaFastBackward,
+  FaFastForward,
+  FaArrowUp,
+  FaArrowDown,
+  FaLevelUpAlt,
+  FaSitemap,
+  FaChartLine,
+  FaCommentDots,
+  FaStar,
+  FaListUl,
+  FaInfoCircle,
+  FaAlignLeft,
+  FaStickyNote,
+  FaChevronLeft,
+} from 'react-icons/fa';
+import type { Player, GameNode } from '../../types';
+import { useGameStore } from '../../store/gameStore';
+import { AnalysisPanel } from '../AnalysisPanel';
+import { GameInfoPanel } from '../GameInfoPanel';
+import { MoveTree } from '../MoveTree';
+import { NotesPanel } from '../NotesPanel';
+import { Timer } from '../Timer';
+import type { AnalysisControlsState, UiMode, UiState } from './types';
+import type { MobileTab } from './MobileTabBar';
+import type { MoveInsight } from '../../utils/moveInsight';
+import { SectionHeader } from './ui';
+import { formatMoveLabel, formatPositionSummary, panelCardBase, panelCardClosed, panelCardOpen, playerToShort } from './ui-utils';
+import {
+  getBranchInfo,
+  getCurrentLineMoveNumber,
+  getCurrentLineNodes,
+  isGameNodeStep,
+} from '../../utils/branchNavigation';
+import { useShortcutLabels } from '../../hooks/useShortcutLabels';
+import { parseIntegerDraft } from '../../utils/numberDraft';
+import { readLocalStorage, writeLocalStorage } from '../../utils/storage';
+import { useTranslation } from 'react-i18next';
+import i18n from '../../i18n';
+
+const RIGHT_PANEL_SHORTCUT_IDS = [
+  'nav-back',
+  'ai-move',
+  'nav-start',
+  'nav-end',
+  'branch-prev',
+  'branch-next',
+  'undo-branch-point',
+  'undo-main-branch',
+  'make-main-branch',
+] as const;
+
+type RightPanelShortcutId = (typeof RIGHT_PANEL_SHORTCUT_IDS)[number];
+
+function getNoMoveNodeLabel(node: GameNode): string {
+  if (!node.parent) return i18n.t('common.root');
+  if (isGameNodeStep(node)) return `Setup ${getCurrentLineMoveNumber(node)}`;
+  return i18n.t('common.node');
+}
+
+function getNodeMoveNumberLabel(node: GameNode): string {
+  if (!node.parent) return i18n.t('common.root');
+  if (isGameNodeStep(node)) return String(getCurrentLineMoveNumber(node));
+  return '-';
+}
+
+interface RightPanelProps {
+  open: boolean;
+  onClose: () => void;
+  width?: number;
+  showOnDesktop?: boolean;
+  isMobile?: boolean;
+  activeMobileTab?: MobileTab;
+  showAnalysisSection?: boolean;
+  mode: UiMode;
+  setMode: (m: UiMode) => void;
+  modePanels: UiState['panels'][UiMode];
+  analysisControls: AnalysisControlsState;
+  updatePanels: (
+    partial: Partial<UiState['panels'][UiMode]> | ((current: UiState['panels'][UiMode]) => Partial<UiState['panels'][UiMode]>)
+  ) => void;
+  updateControls: (partial: Partial<AnalysisControlsState>) => void;
+  rootNode: GameNode;
+  treeVersion: number;
+  // Game analysis actions
+  isGameAnalysisRunning: boolean;
+  gameAnalysisType: string | null;
+  gameAnalysisDone: number;
+  gameAnalysisTotal: number;
+  startQuickGameAnalysis: () => void;
+  startFastGameAnalysis: (opts?: { moveRange?: [number, number] | null }) => void;
+  stopGameAnalysis: () => void;
+  clearAnalysisCache: () => void;
+  analysisCacheSize: number;
+  onOpenGameAnalysis: () => void;
+  onOpenGameReport: () => void;
+  // Player info
+  currentPlayer: Player;
+  onUndo: () => void;
+  onResign: () => void;
+  onAiMove: () => void;
+  // Navigation
+  navigateStart: () => void;
+  navigateEnd: () => void;
+  switchBranch: (direction: 1 | -1) => void;
+  switchToBranchIndex: (index: number) => void;
+  undoToBranchPoint: () => void;
+  undoToMainBranch: () => void;
+  makeCurrentNodeMainBranch: () => void;
+  isInsertMode: boolean;
+  toast: (msg: string, type: 'info' | 'error' | 'success') => void;
+  // Analysis
+  winRate: number | null;
+  scoreLead: number | null;
+  pointsLost: number | null;
+  // Engine status
+  engineDot: string;
+  engineMeta: string;
+  engineMetaTitle: string | undefined;
+  engineStatus: 'idle' | 'loading' | 'ready' | 'error';
+  engineError: string | null;
+  engineBackend: string | null;
+  engineModelLabel: string | null;
+  requestedBackend: string;
+  modelUrl: string;
+  statusText: string;
+  lockAiDetails: boolean;
+  // Notes
+  currentNode: GameNode;
+  currentMoveInsight?: MoveInsight | null;
+  shapeCoachEnabled?: boolean;
+  onToggleShapeCoach?: () => void;
+  noteFocusRequest?: number;
+}
+
+export const RightPanel: React.FC<RightPanelProps> = ({
+  open,
+  onClose,
+  width,
+  showOnDesktop = true,
+  isMobile = false,
+  activeMobileTab,
+  showAnalysisSection = true,
+  mode,
+  setMode,
+  modePanels,
+  analysisControls,
+  updatePanels,
+  updateControls,
+  rootNode,
+  treeVersion,
+  isGameAnalysisRunning,
+  gameAnalysisType,
+  gameAnalysisDone,
+  gameAnalysisTotal,
+  startQuickGameAnalysis,
+  startFastGameAnalysis,
+  stopGameAnalysis,
+  clearAnalysisCache,
+  analysisCacheSize,
+  onOpenGameAnalysis,
+  onOpenGameReport,
+  currentPlayer,
+  onUndo,
+  onResign,
+  onAiMove,
+  navigateStart,
+  navigateEnd,
+  switchBranch,
+  switchToBranchIndex,
+  undoToBranchPoint,
+  undoToMainBranch,
+  makeCurrentNodeMainBranch,
+  isInsertMode,
+  toast,
+  winRate,
+  scoreLead,
+  pointsLost,
+  engineDot,
+  engineMeta,
+  engineMetaTitle,
+  engineStatus,
+  engineError,
+  engineBackend,
+  engineModelLabel,
+  requestedBackend,
+  modelUrl,
+  statusText,
+  lockAiDetails,
+  currentNode,
+  currentMoveInsight = null,
+  shapeCoachEnabled = true,
+  onToggleShapeCoach,
+  noteFocusRequest = 0,
+}) => {
+  const { t } = useTranslation();
+  const showTree = !isMobile || activeMobileTab === 'tree';
+  const showAnalysis = !isMobile || activeMobileTab === 'info';
+  const showNotes = !isMobile || activeMobileTab === 'info';
+  const showGameInfo = !isMobile || activeMobileTab === 'info';
+
+  const modeTabClass = (active: boolean) => ['panel-tab', active ? 'active' : ''].join(' ');
+  const treeViewTabClass = (active: boolean) => ['panel-icon-button', active ? 'active' : ''].join(' ');
+  const noteToggleClass = (active: boolean) => ['panel-icon-button', active ? 'active' : ''].join(' ');
+
+  const guardInsertMode = (action: () => void) => {
+    if (isInsertMode) {
+      toast('Finish inserting before navigating.', 'error');
+      return;
+    }
+    action();
+  };
+
+  const activeBranchChildIds = useGameStore((state) => state.activeBranchChildIds);
+  const treeListNodes = React.useMemo(() => {
+    void treeVersion;
+    return getCurrentLineNodes(currentNode, activeBranchChildIds);
+  }, [activeBranchChildIds, currentNode, treeVersion]);
+  const currentMoveNumber = React.useMemo(() => {
+    void treeVersion;
+    return getCurrentLineMoveNumber(currentNode);
+  }, [currentNode, treeVersion]);
+
+  const branchInfo = React.useMemo(() => {
+    void treeVersion;
+    return getBranchInfo(currentNode);
+  }, [currentNode, treeVersion]);
+  const [isBranchIndexEditing, setIsBranchIndexEditing] = React.useState(false);
+  const [branchIndexDraft, setBranchIndexDraft] = React.useState('');
+  const skipBranchIndexBlurCommit = React.useRef(false);
+  const shortcutLabels = useShortcutLabels(RIGHT_PANEL_SHORTCUT_IDS);
+  const withShortcut = (label: string, id: RightPanelShortcutId) => `${label} (${shortcutLabels[id]})`;
+
+  React.useEffect(() => {
+    if (!isBranchIndexEditing) {
+      setBranchIndexDraft(branchInfo.currentIndex > 0 ? String(branchInfo.currentIndex) : '');
+    }
+  }, [branchInfo.currentIndex, isBranchIndexEditing]);
+
+  React.useEffect(() => {
+    if (!branchInfo.hasBranches && isBranchIndexEditing) setIsBranchIndexEditing(false);
+  }, [branchInfo.hasBranches, isBranchIndexEditing]);
+
+  const commitBranchIndexEdit = () => {
+    const parsed = parseIntegerDraft(branchIndexDraft);
+    if (parsed != null && parsed >= 1) {
+      guardInsertMode(() => switchToBranchIndex(parsed));
+    } else {
+      setBranchIndexDraft(branchInfo.currentIndex > 0 ? String(branchInfo.currentIndex) : '');
+    }
+    setIsBranchIndexEditing(false);
+  };
+
+  const cancelBranchIndexEdit = () => {
+    skipBranchIndexBlurCommit.current = true;
+    setBranchIndexDraft(branchInfo.currentIndex > 0 ? String(branchInfo.currentIndex) : '');
+    setIsBranchIndexEditing(false);
+  };
+
+  const handleBranchIndexKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    event.stopPropagation();
+    if (event.key === 'Enter') {
+      event.currentTarget.blur();
+    } else if (event.key === 'Escape') {
+      cancelBranchIndexEdit();
+      event.currentTarget.blur();
+    }
+  };
+
+  const handleBranchIndexBlur = () => {
+    if (skipBranchIndexBlurCommit.current) {
+      skipBranchIndexBlurCommit.current = false;
+      return;
+    }
+    commitBranchIndexEdit();
+  };
+
+  const notesNodes = React.useMemo(() => {
+    void treeVersion;
+    const out: Array<{ node: GameNode; label: string; snippet: string }> = [];
+    const stack: GameNode[] = [rootNode];
+    while (stack.length > 0) {
+      const node = stack.pop()!;
+      if (node.note && node.note.trim()) {
+        const move = node.move;
+        const label = move ? formatMoveLabel(move.x, move.y, node.gameState.board.length) : getNoMoveNodeLabel(node);
+        const snippet = node.note.trim().split('\n')[0]!.slice(0, 60);
+        out.push({ node, label, snippet });
+      }
+      for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]!);
+    }
+    return out;
+  }, [rootNode, treeVersion]);
+
+  const currentPositionSummary = formatPositionSummary({
+    move: currentNode.move,
+    currentPlayer,
+    moveNumber: currentMoveNumber,
+    boardSize: currentNode.gameState.board.length,
+    positionLabel: getNoMoveNodeLabel(currentNode),
+  });
+
+  const renderSection = (args: {
+    show: boolean;
+    title: string;
+    icon?: React.ReactNode;
+    open: boolean;
+    onToggle: () => void;
+    actions?: React.ReactNode;
+    wrapperClassName?: string;
+    contentClassName?: string;
+    contentStyle?: React.CSSProperties;
+    children: React.ReactNode;
+  }) => {
+    if (!args.show) return null;
+    const wrapperTone = args.open ? panelCardOpen : panelCardClosed;
+    return (
+      <div
+        className={[
+          panelCardBase,
+          wrapperTone,
+          args.wrapperClassName ?? '',
+        ].join(' ')}
+      >
+        <SectionHeader
+          title={args.title}
+          icon={args.icon}
+          open={args.open}
+          onToggle={args.onToggle}
+          actions={args.actions}
+        />
+        {args.open ? (
+          <div className={args.contentClassName ?? 'panel-section-content'} style={args.contentStyle}>
+            {args.children}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  const storedTreeView = readLocalStorage('web-katrain:tree_view:v1');
+  const [treeView, setTreeView] = React.useState<'tree' | 'list'>(() => {
+    if (storedTreeView === 'list' || storedTreeView === 'tree') return storedTreeView;
+    return isMobile ? 'list' : 'tree';
+  });
+  const [notesListOpen, setNotesListOpen] = React.useState(() => {
+    return readLocalStorage('web-katrain:notes_list_open:v1') === 'true';
+  });
+
+  React.useEffect(() => {
+    writeLocalStorage('web-katrain:tree_view:v1', treeView);
+  }, [treeView]);
+
+  React.useEffect(() => {
+    writeLocalStorage('web-katrain:notes_list_open:v1', String(notesListOpen));
+  }, [notesListOpen]);
+
+  return (
+    <>
+      {open && (
+        <div
+          className="fixed inset-0 bg-black/60 z-30 lg:hidden"
+          onClick={onClose}
+        />
+      )}
+      <div
+        data-layout-panel="side"
+        className={[
+          'ui-panel border-l flex flex-col overflow-hidden relative',
+          'fixed inset-y-0 right-0 z-40 w-full max-w-none sm:max-w-md',
+          open ? 'flex' : 'hidden',
+          'lg:static lg:max-w-none lg:z-auto',
+          showOnDesktop ? 'lg:flex' : 'lg:hidden',
+          isMobile ? 'mobile-safe-bottom mobile-safe-inset' : '',
+        ].join(' ')}
+        style={width ? { width } : undefined}
+      >
+        {/* Play / Analyze tabs */}
+        <div className="ui-bar ui-bar-height ui-bar-pad border-b border-[var(--ui-border)] flex items-center gap-2">
+          {isMobile && (
+            <button
+              type="button"
+              className="lg:hidden h-11 min-h-11 px-3 flex items-center gap-2 rounded-md hover:bg-[var(--ui-surface-2)] text-[var(--ui-text-muted)] hover:text-[var(--ui-text)] transition-colors"
+              onClick={onClose}
+              title={t('board.backToBoard')}
+            >
+              <FaChevronLeft size={12} />
+              <span className="text-sm font-medium">{t('common.board')}</span>
+            </button>
+          )}
+          {isMobile ? (
+            <div className="flex-1 text-sm font-semibold text-[var(--ui-text)]">
+              {activeMobileTab === 'tree' ? t('common.gameTree') : t('common.review')}
+            </div>
+          ) : (
+            <div className="panel-tab-strip flex-1">
+              <button type="button"
+                className={modeTabClass(mode === 'play')}
+                onClick={() => setMode('play')}
+              >
+                {t('common.play')}
+                                </button>
+              <button type="button"
+                className={modeTabClass(mode === 'analyze')}
+                onClick={() => setMode('analyze')}
+              >
+                {t('common.analysis')}
+                                </button>
+            </div>
+          )}
+        </div>
+        {mode === 'play' && !isMobile && (
+          <div className="panel-toolbar">
+            <button
+              type="button"
+              className="panel-action-button"
+              onClick={onUndo}
+              title={withShortcut(t('common.undo'), 'nav-back')}
+            >
+              {t('common.undo')}
+                          </button>
+            <button
+              type="button"
+              className="panel-action-button danger"
+              onClick={onResign}
+            >
+              {t('common.resign')}
+                          </button>
+            <button
+              type="button"
+              className="panel-action-button"
+              onClick={onAiMove}
+              title={withShortcut(t('common.aiMove'), 'ai-move')}
+              aria-label={t('common.makeAIMove')}
+            >
+              AI Move
+            </button>
+            <div className="ml-auto">
+              <Timer variant="status" />
+            </div>
+          </div>
+        )}
+
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pb-3">
+          <div className="flex flex-col min-h-0">
+            {/* Game Info */}
+            {renderSection({
+              show: showGameInfo,
+              title: t('common.gameInfo'),
+              icon: <FaInfoCircle size={12} />,
+              open: modePanels.infoOpen,
+              onToggle: () => updatePanels((current) => ({ infoOpen: !current.infoOpen })),
+              children: <GameInfoPanel />,
+            })}
+
+            {/* Game Tree */}
+            {renderSection({
+              show: showTree,
+              title: t('common.gameTree'),
+              icon: <FaSitemap size={12} />,
+              open: modePanels.treeOpen,
+              onToggle: () => updatePanels((current) => ({ treeOpen: !current.treeOpen })),
+              wrapperClassName: 'flex flex-col min-h-0',
+              actions: (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className={treeViewTabClass(treeView === 'tree')}
+                    onClick={() => setTreeView('tree')}
+                    title={t('common.treeView')}
+                    aria-label={t('common.treeView')}
+                    aria-pressed={treeView === 'tree'}
+                  >
+                    <FaSitemap size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className={treeViewTabClass(treeView === 'list')}
+                    onClick={() => setTreeView('list')}
+                    title={t('common.listView')}
+                    aria-label={t('common.listView')}
+                    aria-pressed={treeView === 'list'}
+                  >
+                    <FaListUl size={12} />
+                  </button>
+                </div>
+              ),
+              contentClassName: 'panel-section-content flex flex-col min-h-0 p-0',
+              children: (
+                <>
+                  <div className="panel-toolbar">
+                    <button
+                      type="button"
+                      className="panel-icon-button"
+                      title={withShortcut(t('common.toStart'), 'nav-start')}
+                      onClick={() => guardInsertMode(navigateStart)}
+                      disabled={isInsertMode}
+                    >
+                      <FaFastBackward size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="panel-icon-button"
+                      title={withShortcut(t('common.toEnd'), 'nav-end')}
+                      onClick={() => guardInsertMode(navigateEnd)}
+                      disabled={isInsertMode}
+                    >
+                      <FaFastForward size={12} />
+                    </button>
+                    <div className="h-5 w-px bg-[var(--ui-border)] mx-1" />
+                    <button
+                      type="button"
+                      className="panel-icon-button"
+                      title={withShortcut(t('board.previousBranch'), 'branch-prev')}
+                      onClick={() => guardInsertMode(() => switchBranch(-1))}
+                      disabled={isInsertMode}
+                    >
+                      <FaArrowUp size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="panel-icon-button"
+                      title={withShortcut(t('board.nextBranch'), 'branch-next')}
+                      onClick={() => guardInsertMode(() => switchBranch(1))}
+                      disabled={isInsertMode}
+                    >
+                      <FaArrowDown size={12} />
+                    </button>
+                    {branchInfo.hasBranches && (
+                      isBranchIndexEditing ? (
+                        <div
+                          className="flex min-w-[4.75rem] items-center rounded border border-[var(--ui-accent)] bg-[var(--ui-surface)] px-2 py-1 text-[10px] leading-none text-[var(--ui-text-muted)]"
+                        >
+                          <input
+                            type="number"
+                            value={branchIndexDraft}
+                            onChange={(event) => setBranchIndexDraft(event.target.value)}
+                            onKeyDown={handleBranchIndexKeyDown}
+                            onBlur={handleBranchIndexBlur}
+                            onFocus={(event) => event.currentTarget.select()}
+                            aria-label={t('board.branchNumber')}
+                            inputMode="numeric"
+                            min={1}
+                            max={branchInfo.totalBranches}
+                            className="w-5 bg-transparent p-0 text-right font-mono text-[var(--ui-text)] outline-none"
+                            autoFocus
+                          />
+                          <span className="font-mono">/{branchInfo.totalBranches}</span>
+                          {!branchInfo.isAtFork && (
+                            <>
+                              {' '}
+                              <span className="font-mono text-[var(--ui-accent)]">+{branchInfo.depthFromBranchRoot}</span>
+                            </>
+                          )}
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="min-w-[4.75rem] rounded border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2 py-1 text-left text-[10px] leading-none text-[var(--ui-text-muted)] hover:border-[var(--ui-border-strong)] hover:text-[var(--ui-text)] disabled:cursor-not-allowed disabled:opacity-50"
+                          title={
+                            branchInfo.isAtFork
+                              ? t('common.setBranchNumber')
+                              : t('common.setBranchNumberDepth', { count: branchInfo.depthFromBranchRoot })
+                          }
+                          onClick={() => {
+                            if (isInsertMode) {
+                              toast('Finish inserting before navigating.', 'error');
+                              return;
+                            }
+                            setBranchIndexDraft(String(branchInfo.currentIndex));
+                            setIsBranchIndexEditing(true);
+                          }}
+                          disabled={isInsertMode}
+                        >
+                          <span className="uppercase tracking-wide">{t('common.branch')}</span>{' '}
+                          <span className="font-mono text-[var(--ui-text)]">
+                            {branchInfo.currentIndex}/{branchInfo.totalBranches}
+                          </span>
+                          {!branchInfo.isAtFork && (
+                            <>
+                              {' '}
+                              <span className="font-mono text-[var(--ui-accent)]">+{branchInfo.depthFromBranchRoot}</span>
+                            </>
+                          )}
+                        </button>
+                      )
+                    )}
+                    <div className="h-5 w-px bg-[var(--ui-border)] mx-1" />
+                    <button
+                      type="button"
+                      className="panel-icon-button"
+                      title={withShortcut(t('board.backToBranchPoint'), 'undo-branch-point')}
+                      onClick={() => guardInsertMode(undoToBranchPoint)}
+                      disabled={isInsertMode}
+                    >
+                      <FaLevelUpAlt size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="panel-icon-button"
+                      title={withShortcut('Back to main branch', 'undo-main-branch')}
+                      onClick={() => guardInsertMode(undoToMainBranch)}
+                      disabled={isInsertMode}
+                    >
+                      <FaSitemap size={12} />
+                    </button>
+                    <div className="flex-1" />
+                    <button
+                      type="button"
+                      className="panel-icon-button"
+                      title={withShortcut(t('board.makeCurrentBranchMain'), 'make-main-branch')}
+                      onClick={() => guardInsertMode(makeCurrentNodeMainBranch)}
+                      disabled={isInsertMode || !currentNode.parent}
+                    >
+                      <FaStar size={12} />
+                    </button>
+                  </div>
+                  <div
+                    className={[
+                      'panel-scroll-region',
+                      isMobile ? 'max-h-[calc(100dvh-180px)]' : 'panel-compact-tree',
+                    ].join(' ')}
+                  >
+                    {treeView === 'tree' ? (
+                      <MoveTree onSelectNode={() => {
+                        if (isMobile) onClose();
+                      }} />
+                    ) : (
+                      <div className="divide-y divide-[var(--ui-border)]">
+                        {treeListNodes.map((node) => {
+                          const move = node.move;
+                          const isCurrent = node.id === currentNode.id;
+                          const label = move ? formatMoveLabel(move.x, move.y, node.gameState.board.length) : getNoMoveNodeLabel(node);
+                          const player = move ? playerToShort(move.player) : '—';
+                          const moveNumberLabel = getNodeMoveNumberLabel(node);
+                          const hasNote = !!node.note?.trim();
+                          const playerChipClass = !move
+                            ? 'border border-[var(--ui-border)] bg-[var(--ui-surface-2)] text-[var(--ui-text-muted)]'
+                            : move.player === 'black'
+                              ? 'border border-[var(--ui-text)] bg-[var(--ui-text)] text-[var(--ui-panel)]'
+                              : 'border border-[var(--ui-border-strong)] bg-[var(--ui-panel)] text-[var(--ui-text)]';
+                          return (
+                            <button
+                              key={node.id}
+                              type="button"
+                              className={[
+                                'w-full px-2 py-1 flex items-center gap-2 text-left text-xs',
+                                isCurrent ? 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent)]' : 'hover:bg-[var(--ui-surface-2)] text-[var(--ui-text)]',
+                              ].join(' ')}
+                              onClick={() =>
+                                guardInsertMode(() => {
+                                  useGameStore.getState().jumpToNode(node);
+                                  if (isMobile) onClose();
+                                })
+                              }
+                              disabled={isInsertMode}
+                              title={isInsertMode ? 'Finish inserting before navigating.' : 'Jump to move'}
+                            >
+                              <span className="w-10 text-[10px] font-mono text-[var(--ui-text-faint)]">
+                                {moveNumberLabel}
+                              </span>
+                              <span
+                                className={[
+                                  'text-[10px] font-mono px-1.5 py-0.5 rounded',
+                                  playerChipClass,
+                                ].join(' ')}
+                              >
+                                {player}
+                              </span>
+                              <span className="text-xs font-medium">{label}</span>
+                              {hasNote && (
+                                <span className="ml-auto text-[9px] uppercase tracking-wide text-[var(--ui-warning)]">note</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </>
+              ),
+            })}
+
+            {/* Analysis */}
+            {renderSection({
+              show: showAnalysis && showAnalysisSection,
+              title: t('common.analysis'),
+              icon: <FaChartLine size={12} />,
+              open: modePanels.analysisOpen,
+              onToggle: () => updatePanels((current) => ({ analysisOpen: !current.analysisOpen })),
+              wrapperClassName: 'flex flex-col min-h-0',
+              contentClassName: 'panel-section-content p-0',
+              children: (
+                <AnalysisPanel
+                  analysisControls={analysisControls}
+                  updateControls={updateControls}
+                  statusText={statusText}
+                  engineDot={engineDot}
+                  engineMeta={engineMeta}
+                  engineMetaTitle={engineMetaTitle}
+                  engineStatus={engineStatus}
+                  engineError={engineError}
+                  engineBackend={engineBackend}
+                  engineModelLabel={engineModelLabel}
+                  requestedBackend={requestedBackend}
+                  modelUrl={modelUrl}
+                  isGameAnalysisRunning={isGameAnalysisRunning}
+                  gameAnalysisType={gameAnalysisType}
+                  gameAnalysisDone={gameAnalysisDone}
+                  gameAnalysisTotal={gameAnalysisTotal}
+                  startQuickGameAnalysis={startQuickGameAnalysis}
+                  startFastGameAnalysis={startFastGameAnalysis}
+                  stopGameAnalysis={stopGameAnalysis}
+                  clearAnalysisCache={clearAnalysisCache}
+                  analysisCacheSize={analysisCacheSize}
+                  onOpenGameAnalysis={onOpenGameAnalysis}
+                  onOpenGameReport={onOpenGameReport}
+                  currentMoveNumber={currentMoveNumber}
+                  winRate={winRate}
+                  scoreLead={scoreLead}
+                  pointsLost={pointsLost}
+                  compact={isMobile}
+                />
+              ),
+            })}
+
+            {/* Comment / Notes */}
+            {renderSection({
+              show: showNotes,
+              title: t('common.comment'),
+              icon: <FaCommentDots size={12} />,
+              open: modePanels.notesOpen,
+              onToggle: () => updatePanels((current) => ({ notesOpen: !current.notesOpen })),
+              wrapperClassName: 'flex flex-col min-h-0',
+              contentClassName: 'panel-section-content p-0',
+              children: (
+                <div className="flex flex-col min-h-0">
+                  <div className="panel-toolbar text-[11px] ui-text-faint">
+                    <div className="truncate text-xs text-[var(--ui-text)]" title={currentPositionSummary.title}>
+                      <span className="font-mono">{currentPositionSummary.playerLabel}</span> ·{' '}
+                      <span className="font-mono">{currentPositionSummary.moveNumberLabel}</span> ·{' '}
+                      <span className="font-mono">{currentPositionSummary.pointLabel}</span>
+                    </div>
+                    {shapeCoachEnabled && currentMoveInsight && (
+                      <div
+                        className="hidden sm:flex min-w-0 max-w-[14rem] items-center gap-1.5 rounded border border-[var(--ui-accent)] bg-[var(--ui-accent-soft)] px-2 py-1 text-[10px] text-[var(--ui-accent)]"
+                        title={currentMoveInsight.detail}
+                        data-panel-move-insight={currentMoveInsight.tone}
+                      >
+                        <span className="text-[var(--ui-text-faint)]">{t('common.shape')}</span>
+                        <span className="truncate font-semibold">{currentMoveInsight.label}</span>
+                      </div>
+                    )}
+                    <div className="ml-auto flex items-center gap-1">
+                      {onToggleShapeCoach && (
+                        <button
+                          type="button"
+                          className={noteToggleClass(shapeCoachEnabled)}
+                          onClick={onToggleShapeCoach}
+                          title={shapeCoachEnabled ? 'Hide shape coach' : 'Show shape coach'}
+                          aria-pressed={shapeCoachEnabled}
+                          aria-label={shapeCoachEnabled ? 'Hide shape coach' : 'Show shape coach'}
+                          data-panel-shape-coach-toggle="true"
+                        >
+                          <FaStar size={12} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={noteToggleClass(notesListOpen)}
+                        onClick={() => setNotesListOpen((prev) => !prev)}
+                        title={t('common.notesList')}
+                        aria-pressed={notesListOpen}
+                      >
+                        <FaListUl size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className={noteToggleClass(modePanels.notes.info)}
+                        onClick={() => updatePanels((current) => ({ notes: { ...current.notes, info: !current.notes.info } }))}
+                        title={t('common.info')}
+                        aria-pressed={modePanels.notes.info}
+                      >
+                        <FaInfoCircle size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className={noteToggleClass(modePanels.notes.infoDetails)}
+                        onClick={() =>
+                          updatePanels((current) => ({ notes: { ...current.notes, infoDetails: !current.notes.infoDetails } }))
+                        }
+                        title={t('common.details')}
+                        aria-pressed={modePanels.notes.infoDetails}
+                      >
+                        <FaAlignLeft size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className={noteToggleClass(modePanels.notes.notes)}
+                        onClick={() => updatePanels((current) => ({ notes: { ...current.notes, notes: !current.notes.notes } }))}
+                        title={t('common.notes')}
+                        aria-pressed={modePanels.notes.notes}
+                      >
+                        <FaStickyNote size={12} />
+                      </button>
+                    </div>
+                  </div>
+                  {(statusText || engineError) && (
+                    <div className="px-3 py-2 border-b border-[var(--ui-border)] text-[11px] ui-text-faint">
+                      {engineError ? <span className="text-[var(--ui-danger)]">{statusText}</span> : statusText}
+                    </div>
+                  )}
+                  {notesListOpen && (
+                    <div className="border-b border-[var(--ui-border)] max-h-40 overflow-y-auto">
+                      {notesNodes.length === 0 ? (
+                        <div className="px-3 py-2 text-xs ui-text-faint">{t('common.noNotesYet')}</div>
+                      ) : (
+                        notesNodes.map(({ node, label, snippet }) => {
+                          const isCurrent = node.id === currentNode.id;
+                          return (
+                            <button
+                              key={node.id}
+                              type="button"
+                              className={[
+                                'w-full px-2 py-1 text-left text-xs',
+                                isCurrent ? 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent)]' : 'hover:bg-[var(--ui-surface-2)] text-[var(--ui-text)]',
+                              ].join(' ')}
+                              onClick={() =>
+                                guardInsertMode(() => {
+                                  useGameStore.getState().jumpToNode(node);
+                                  if (isMobile) onClose();
+                                })
+                              }
+                              disabled={isInsertMode}
+                              title={isInsertMode ? 'Finish inserting before navigating.' : 'Jump to noted move'}
+                            >
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono ui-text-faint">{label}</span>
+                                <span className="truncate">{snippet}</span>
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                  <div className="min-h-0">
+                    <NotesPanel
+                      showInfo={modePanels.notes.info || modePanels.notes.infoDetails}
+                      detailed={modePanels.notes.infoDetails && !lockAiDetails}
+                      showNotes={modePanels.notes.notes}
+                      showShapeCoach={shapeCoachEnabled}
+                      focusRequest={noteFocusRequest}
+                    />
+                  </div>
+                </div>
+              ),
+            })}
+          </div>
+        </div>
+      </div>
+    </>
+  );
+};

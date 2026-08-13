@@ -1,0 +1,1316 @@
+import React from 'react';
+import {
+  FaArrowsAltH,
+  FaArrowsAltV,
+  FaCamera,
+  FaEraser,
+  FaExchangeAlt,
+  FaFolderOpen,
+  FaLayerGroup,
+  FaMagic,
+  FaPlay,
+  FaRedo,
+  FaTimes,
+  FaTrash,
+  FaUndo,
+} from 'react-icons/fa';
+import type { BoardSize, BoardState, Player } from '../types';
+import { BOARD_SIZES } from '../utils/boardSize';
+import {
+  PHOTO_BOARD_IMAGE_ACCEPT,
+  PHOTO_BOARD_UNSUPPORTED_IMAGE_MESSAGE,
+  buildPhotoBoardSetupSgf,
+  computePhotoBoardDelta,
+  findPhotoBoardMoveDelta,
+  getPhotoBoardTracePaintValue,
+  isPhotoBoardImageFile,
+  photoBoardPointLabel,
+  type PhotoBoardDeltaStone,
+  photoBoardStonesFromBoard,
+  resizePhotoBoardStones,
+  summarizePhotoBoardDelta,
+  swapPhotoBoardStoneColors,
+  transformPhotoBoardStones,
+  type PhotoBoardMoveDelta,
+  type PhotoBoardStone,
+  type PhotoBoardTraceTransform,
+  type PhotoBoardTraceTool,
+} from '../utils/photoBoard';
+import {
+  DEFAULT_PHOTO_BOARD_RECOGNITION_SENSITIVITY,
+  getPhotoBoardRecognitionOptionsForSensitivity,
+  recognizePhotoBoardFromImageUrl,
+} from '../utils/photoBoardRecognition';
+import { createObjectUrl, revokeObjectUrl } from '../utils/objectUrl';
+import { useEscapeToClose } from '../hooks/useEscapeToClose';
+import { isTextEntryTarget } from '../utils/keyboardTarget';
+import { detectCameraAvailability, type CameraAvailability } from '../utils/cameraAvailability';
+import { CameraCaptureModal } from './CameraCaptureModal';
+import { useTranslation } from 'react-i18next';
+import i18n from '../i18n';
+
+interface PhotoBoardModalProps {
+  onClose: () => void;
+  onImportSgf: (sgf: string) => void | Promise<void>;
+  onAddSetupStones?: (stones: Array<{ x: number; y: number; player: Player }>, boardSize: BoardSize) => void | Promise<void>;
+  onPlayMove?: (x: number, y: number) => void | Promise<void>;
+  defaultBoardSize: BoardSize;
+  defaultKomi: number;
+  currentBoard?: BoardState;
+  currentPlayer?: Player;
+  initialPhotoFile?: File | null;
+}
+
+type TraceTool = PhotoBoardTraceTool;
+type PhotoFit = 'cover' | 'contain';
+type MobilePhotoBoardTab = 'photo' | 'trace';
+
+const makeEmptyStones = (boardSize: BoardSize): PhotoBoardStone[] =>
+  Array.from({ length: boardSize * boardSize }, () => null);
+
+const stoneLabel = (stone: PhotoBoardStone): string => {
+  if (stone === 'black') return 'black';
+  if (stone === 'white') return 'white';
+  return 'empty';
+};
+
+const gtpPoint = (index: number, boardSize: BoardSize): string =>
+  photoBoardPointLabel(index % boardSize, Math.floor(index / boardSize), boardSize);
+
+const TRACE_TOOL_KEY_HINTS: Record<TraceTool, string> = {
+  black: i18n.t('common.traceToolKeyBlack'),
+  white: i18n.t('common.traceToolKeyWhite'),
+  erase: i18n.t('common.traceToolKeyErase'),
+};
+
+export const PhotoBoardModal: React.FC<PhotoBoardModalProps> = ({
+  onClose,
+  onImportSgf,
+  onAddSetupStones,
+  onPlayMove,
+  defaultBoardSize,
+  defaultKomi,
+  currentBoard,
+  currentPlayer,
+  initialPhotoFile = null,
+}) => {
+  const { t } = useTranslation();
+  const galleryInputRef = React.useRef<HTMLInputElement>(null);
+  const cameraInputRef = React.useRef<HTMLInputElement>(null);
+  const photoUrlRef = React.useRef<string | null>(null);
+  const traceBoardRef = React.useRef<HTMLDivElement>(null);
+  const isTracePaintingRef = React.useRef(false);
+  const tracePaintValueRef = React.useRef<PhotoBoardStone>(null);
+  const lastTracePaintIndexRef = React.useRef<number | null>(null);
+  const ignoreNextTraceClickRef = React.useRef(false);
+  const initialTraceTool = currentPlayer ?? 'black';
+  const toolRef = React.useRef<TraceTool>(initialTraceTool);
+  const [boardSize, setBoardSize] = React.useState<BoardSize>(defaultBoardSize);
+  const [komi, setKomi] = React.useState(defaultKomi);
+  const [nextPlayer, setNextPlayer] = React.useState<Player>(() => currentPlayer ?? 'black');
+  const [tool, setToolState] = React.useState<TraceTool>(initialTraceTool);
+  const [stones, setStones] = React.useState<PhotoBoardStone[]>(() => makeEmptyStones(defaultBoardSize));
+  const [photoUrl, setPhotoUrl] = React.useState<string | null>(null);
+  const [photoName, setPhotoName] = React.useState<string>('');
+  const [photoError, setPhotoError] = React.useState<string | null>(null);
+  const [photoUnderlay, setPhotoUnderlay] = React.useState(true);
+  const [photoOpacity, setPhotoOpacity] = React.useState(0.45);
+  const [photoFit, setPhotoFit] = React.useState<PhotoFit>('cover');
+  const [photoZoom, setPhotoZoom] = React.useState(1);
+  const [photoOffsetX, setPhotoOffsetX] = React.useState(0);
+  const [photoOffsetY, setPhotoOffsetY] = React.useState(0);
+  const [photoRotation, setPhotoRotation] = React.useState(0);
+  const [mobileTab, setMobileTab] = React.useState<MobilePhotoBoardTab>('photo');
+  const [showDeltaOverlay, setShowDeltaOverlay] = React.useState(true);
+  const [cameraAvailability, setCameraAvailability] = React.useState<CameraAvailability>('unknown');
+  const [liveCameraSupported, setLiveCameraSupported] = React.useState(false);
+  const [cameraCaptureOpen, setCameraCaptureOpen] = React.useState(false);
+  const [isAutoTracing, setIsAutoTracing] = React.useState(false);
+  const [autoTraceStatus, setAutoTraceStatus] = React.useState<string | null>(null);
+  const [autoTraceSensitivity, setAutoTraceSensitivity] = React.useState(DEFAULT_PHOTO_BOARD_RECOGNITION_SENSITIVITY);
+  useEscapeToClose(onClose, !cameraCaptureOpen);
+
+  const currentBoardSize = React.useMemo<BoardSize | null>(() => {
+    const size = currentBoard?.length;
+    return BOARD_SIZES.includes(size as BoardSize) ? (size as BoardSize) : null;
+  }, [currentBoard]);
+
+  const currentBoardStones = React.useMemo<PhotoBoardStone[] | null>(() => {
+    if (!currentBoard || !currentBoardSize) return null;
+    try {
+      return photoBoardStonesFromBoard(currentBoard, currentBoardSize);
+    } catch {
+      return null;
+    }
+  }, [currentBoard, currentBoardSize]);
+
+  const currentBoardStoneCount = React.useMemo(
+    () => currentBoardStones?.reduce((sum, stone) => sum + (stone ? 1 : 0), 0) ?? 0,
+    [currentBoardStones]
+  );
+  const canUseCurrentBoard = currentBoardStoneCount > 0;
+
+  const playMoveDelta = React.useMemo<PhotoBoardMoveDelta | null>(() => {
+    if (!onPlayMove || !currentBoard || !currentPlayer) return null;
+    return findPhotoBoardMoveDelta({ currentBoard, boardSize, stones, currentPlayer });
+  }, [boardSize, currentBoard, currentPlayer, onPlayMove, stones]);
+
+  const traceDelta = React.useMemo<PhotoBoardDeltaStone[]>(() => {
+    if (!currentBoard) return [];
+    return computePhotoBoardDelta({ currentBoard, boardSize, stones });
+  }, [boardSize, currentBoard, stones]);
+
+  const traceDeltaByIndex = React.useMemo(() => {
+    const byIndex = new Map<number, PhotoBoardDeltaStone[]>();
+    for (const item of traceDelta) {
+      const index = item.y * boardSize + item.x;
+      const existing = byIndex.get(index);
+      if (existing) existing.push(item);
+      else byIndex.set(index, [item]);
+    }
+    return byIndex;
+  }, [boardSize, traceDelta]);
+
+  const deltaCounts = React.useMemo(() => {
+    const countsByType = {
+      addedBlack: 0,
+      addedWhite: 0,
+      removedBlack: 0,
+      removedWhite: 0,
+    };
+    for (const item of traceDelta) {
+      if (item.type === 'added' && item.player === 'black') countsByType.addedBlack += 1;
+      else if (item.type === 'added' && item.player === 'white') countsByType.addedWhite += 1;
+      else if (item.type === 'removed' && item.player === 'black') countsByType.removedBlack += 1;
+      else if (item.type === 'removed' && item.player === 'white') countsByType.removedWhite += 1;
+    }
+
+    return {
+      ...countsByType,
+      total: traceDelta.length,
+    };
+  }, [traceDelta]);
+  const deltaSummary = React.useMemo(
+    () => summarizePhotoBoardDelta(traceDelta, boardSize, 8),
+    [boardSize, traceDelta]
+  );
+  const canCompareCurrentBoard = !!currentBoard && currentBoardSize === boardSize;
+
+  React.useEffect(() => {
+    return () => {
+      revokeObjectUrl(photoUrlRef.current);
+    };
+  }, []);
+
+  React.useEffect(() => {
+    let cancelled = false;
+
+    void detectCameraAvailability().then((availability) => {
+      if (!cancelled) setCameraAvailability(availability);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    const mediaDevices = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
+    setLiveCameraSupported(typeof mediaDevices?.getUserMedia === 'function');
+  }, []);
+
+  const counts = React.useMemo(() => {
+    let black = 0;
+    let white = 0;
+    for (const stone of stones) {
+      if (stone === 'black') black += 1;
+      else if (stone === 'white') white += 1;
+    }
+    return { black, white, total: black + white };
+  }, [stones]);
+
+  const tracedSetupStones = React.useMemo(
+    () =>
+      stones.flatMap((stone, index) => {
+        if (!stone) return [];
+        return [{ x: index % boardSize, y: Math.floor(index / boardSize), player: stone }];
+      }),
+    [boardSize, stones]
+  );
+
+  const canAddToCurrent = !!onAddSetupStones && counts.total > 0 && currentBoardSize === boardSize;
+  const canClearBoard = counts.total > 0;
+  const canTransformTrace = counts.total > 0;
+  const photoAlignmentDisabled = !photoUrl || !photoUnderlay;
+  const hasPhotoAlignmentChanges =
+    photoZoom !== 1 || photoOffsetX !== 0 || photoOffsetY !== 0 || photoRotation !== 0;
+  const cameraUnavailable = cameraAvailability === 'unavailable' && !liveCameraSupported;
+  const cameraButtonTitle = cameraUnavailable ? t('board.noCameraDetected') : t('board.takeBoardPhotoWithCamera');
+  const clearBoardTitle = canClearBoard ? t('board.clearAllTracedStones') : t('board.noTracedStonesToClear');
+  const transformTraceTitle = canTransformTrace ? t('board.adjustTracedBoardOrientation') : t('board.traceStonesBeforeTransforming');
+  const importBoardTitle = counts.total > 0
+    ? t('board.importTracedStonesAsNewPosition')
+    : t('board.traceAtLeastOneStoneToImport');
+  const addToCurrentTitle =
+    counts.total === 0
+      ? t('board.traceAtLeastOneStoneToAdd')
+      : currentBoardSize !== boardSize
+        ? t('board.currentBoardSizeMismatchDetail', { current: currentBoardSize ?? '?', size: boardSize })
+        : t('board.addTracedStonesAsSetupStones');
+
+  const choosePhoto = React.useCallback((file: File | undefined) => {
+    if (!file) return;
+    revokeObjectUrl(photoUrlRef.current);
+    photoUrlRef.current = null;
+    if (!isPhotoBoardImageFile(file)) {
+      setPhotoName('');
+      setPhotoUrl(null);
+      setPhotoError(PHOTO_BOARD_UNSUPPORTED_IMAGE_MESSAGE);
+      return;
+    }
+
+    const objectUrl = createObjectUrl(file);
+    setPhotoError(null);
+    if (!objectUrl) {
+      setPhotoName('');
+      setPhotoUrl(null);
+      setPhotoError(t('board.photoPreviewUnavailable'));
+      return;
+    }
+    photoUrlRef.current = objectUrl;
+    setPhotoName(file.name || t('board.cameraPhoto'));
+    setPhotoUrl(objectUrl);
+    setPhotoUnderlay(true);
+    setPhotoZoom(1);
+    setPhotoOffsetX(0);
+    setPhotoOffsetY(0);
+    setPhotoRotation(0);
+    setAutoTraceStatus(null);
+    setMobileTab('trace');
+  }, [t]);
+
+  const handlePhotoInputChange = React.useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
+    choosePhoto(event.target.files?.[0]);
+    event.currentTarget.value = '';
+  }, [choosePhoto]);
+
+  const openCameraSource = React.useCallback(() => {
+    if (liveCameraSupported) {
+      setCameraCaptureOpen(true);
+      return;
+    }
+    cameraInputRef.current?.click();
+  }, [liveCameraSupported]);
+
+  const handleCameraCapture = React.useCallback((file: File) => {
+    setCameraCaptureOpen(false);
+    choosePhoto(file);
+  }, [choosePhoto]);
+
+  React.useEffect(() => {
+    choosePhoto(initialPhotoFile ?? undefined);
+  }, [choosePhoto, initialPhotoFile]);
+
+  const updateBoardSize = (next: BoardSize) => {
+    if (next === boardSize) return;
+    setBoardSize(next);
+    setStones((prev) => resizePhotoBoardStones(prev, boardSize, next));
+  };
+
+  const setStoneAt = React.useCallback((index: number, value: PhotoBoardStone) => {
+    setStones((prev) => {
+      if (index < 0 || index >= prev.length) return prev;
+      if ((prev[index] ?? null) === value) return prev;
+      const next = [...prev];
+      next[index] = value;
+      return next;
+    });
+  }, []);
+
+  const traceIndexFromPoint = React.useCallback((clientX: number, clientY: number): number | null => {
+    const root = traceBoardRef.current;
+    if (!root) return null;
+    const target = root.ownerDocument.elementFromPoint(clientX, clientY);
+    const point = target?.closest<HTMLElement>('[data-photo-board-point="true"]');
+    if (!point || !root.contains(point)) return null;
+    const index = Number(point.dataset.photoBoardIndex);
+    return Number.isInteger(index) && index >= 0 && index < stones.length ? index : null;
+  }, [stones.length]);
+
+  const paintTraceIndex = React.useCallback((index: number) => {
+    if (lastTracePaintIndexRef.current === index) return;
+    lastTracePaintIndexRef.current = index;
+    setStoneAt(index, tracePaintValueRef.current);
+  }, [setStoneAt]);
+
+  const setTraceTool = React.useCallback((nextTool: TraceTool) => {
+    toolRef.current = nextTool;
+    setToolState(nextTool);
+  }, []);
+
+  const beginTracePaint = React.useCallback((index: number, target?: HTMLElement, pointerId?: number) => {
+    const paintValue = getPhotoBoardTracePaintValue(stones[index] ?? null, toolRef.current);
+    isTracePaintingRef.current = true;
+    tracePaintValueRef.current = paintValue;
+    lastTracePaintIndexRef.current = null;
+    paintTraceIndex(index);
+    if (target && pointerId !== undefined && target.setPointerCapture) {
+      try {
+        target.setPointerCapture(pointerId);
+      } catch {
+        // Pointer capture can fail if the browser has already ended the gesture.
+      }
+    }
+  }, [paintTraceIndex, stones]);
+
+  const endTracePaint = React.useCallback(() => {
+    isTracePaintingRef.current = false;
+    lastTracePaintIndexRef.current = null;
+    window.setTimeout(() => {
+      ignoreNextTraceClickRef.current = false;
+    }, 0);
+  }, []);
+
+  const handleTracePointerMove = React.useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    if (!isTracePaintingRef.current) return;
+    const index = traceIndexFromPoint(event.clientX, event.clientY);
+    if (index != null) paintTraceIndex(index);
+    event.preventDefault();
+  }, [paintTraceIndex, traceIndexFromPoint]);
+
+  React.useEffect(() => {
+    const stop = () => endTracePaint();
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+    return () => {
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+    };
+  }, [endTracePaint]);
+
+  React.useEffect(() => {
+    if (cameraCaptureOpen) return;
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isTextEntryTarget(event.target)) return;
+      const key = event.key.toLowerCase();
+      const nextTool =
+        key === '1' || key === 'b'
+          ? 'black'
+          : key === '2' || key === 'w'
+            ? 'white'
+            : key === '3' || key === 'e'
+              ? 'erase'
+              : null;
+      if (!nextTool) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setTraceTool(nextTool);
+      setMobileTab('trace');
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [cameraCaptureOpen, setTraceTool]);
+
+  const clearBoard = () => setStones(makeEmptyStones(boardSize));
+
+  const useCurrentBoard = () => {
+    if (!currentBoardSize || !currentBoardStones || !canUseCurrentBoard) return;
+    setBoardSize(currentBoardSize);
+    setStones(currentBoardStones);
+  };
+
+  const transformTrace = (transform: PhotoBoardTraceTransform) => {
+    if (!canTransformTrace) return;
+    setStones((prev) => transformPhotoBoardStones(prev, boardSize, transform));
+  };
+
+  const swapTraceColors = () => {
+    if (!canTransformTrace) return;
+    setStones((prev) => swapPhotoBoardStoneColors(prev));
+  };
+
+  const autoTracePhoto = React.useCallback(async () => {
+    if (!photoUrl) return;
+    setIsAutoTracing(true);
+    setAutoTraceStatus(t('board.readingPhoto'));
+    try {
+      const result = await recognizePhotoBoardFromImageUrl(
+        photoUrl,
+        boardSize,
+        getPhotoBoardRecognitionOptionsForSensitivity(autoTraceSensitivity)
+      );
+      setStones(result.stones);
+      setMobileTab('trace');
+      setAutoTraceStatus(
+        result.total > 0
+          ? t('board.autoTracedStonesReview', { count: result.total })
+          : t('board.noStonesDetectedTraceManually')
+      );
+    } catch (error) {
+      setAutoTraceStatus(error instanceof Error ? error.message : t('board.couldNotAutoTraceThisPhoto'));
+    } finally {
+      setIsAutoTracing(false);
+    }
+  }, [autoTraceSensitivity, boardSize, photoUrl, t]);
+
+  const updateAutoTraceSensitivity = (value: number) => {
+    const next = Math.max(0, Math.min(100, Number.isFinite(value) ? value : DEFAULT_PHOTO_BOARD_RECOGNITION_SENSITIVITY));
+    setAutoTraceSensitivity(next);
+    setAutoTraceStatus(null);
+  };
+
+  const rotatePhoto = (degrees: number) => {
+    if (photoAlignmentDisabled) return;
+    setPhotoRotation((current) => (current + degrees + 360) % 360);
+  };
+
+  const resetPhotoAlignment = () => {
+    setPhotoZoom(1);
+    setPhotoOffsetX(0);
+    setPhotoOffsetY(0);
+    setPhotoRotation(0);
+  };
+
+  const importBoard = () => {
+    const sgf = buildPhotoBoardSetupSgf({
+      boardSize,
+      stones,
+      komi,
+      nextPlayer,
+      sourceName: photoName,
+    });
+    void onImportSgf(sgf);
+  };
+
+  const addToCurrent = () => {
+    if (!onAddSetupStones || !canAddToCurrent) return;
+    void onAddSetupStones(tracedSetupStones, boardSize);
+  };
+
+  const playMove = () => {
+    if (!onPlayMove || !playMoveDelta) return;
+    void onPlayMove(playMoveDelta.x, playMoveDelta.y);
+  };
+
+  const toolButtonClass = (active: boolean) => [
+    'min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold transition-colors',
+    active
+      ? 'border-[var(--ui-accent)] bg-[var(--ui-accent-soft)] text-[var(--ui-accent)]'
+      : 'border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)] hover:text-[var(--ui-text)]',
+  ].join(' ');
+  const mobileTabClass = (tab: MobilePhotoBoardTab) => [
+    'flex min-h-12 flex-1 items-center justify-center gap-2 border-b-2 px-2 text-sm font-semibold transition-colors',
+    mobileTab === tab
+      ? 'border-[var(--ui-accent)] bg-[var(--ui-accent-soft)] text-[var(--ui-accent)]'
+      : 'border-transparent text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)] hover:text-[var(--ui-text)]',
+  ].join(' ');
+  const deltaChipClass = (tone: 'added' | 'removed' | 'matched' | 'move') => [
+    'rounded-full border px-2 py-1 text-[11px] font-semibold',
+    tone === 'added'
+      ? 'border-[var(--ui-success)] bg-[var(--ui-success-soft)] text-[var(--ui-success)]'
+      : tone === 'removed'
+        ? 'border-[var(--ui-danger)] bg-[var(--ui-danger-soft)] text-[var(--ui-danger)]'
+        : tone === 'move'
+          ? 'border-[var(--ui-accent)] bg-[var(--ui-accent-soft)] text-[var(--ui-accent)]'
+          : 'border-[var(--ui-border)] bg-[var(--ui-surface-2)] text-[var(--ui-text-muted)]',
+  ].join(' ');
+  const deltaCountLabel = (type: PhotoBoardDeltaStone['type'], player: Player, count: number) =>
+    `${type === 'added' ? '+' : '-'}${player === 'black' ? 'B' : 'W'}: ${count}`;
+  const deltaOverlayToggleClass = (active: boolean) => [
+    'min-h-8 rounded-lg border px-2 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+    active
+      ? 'border-[var(--ui-accent)] bg-[var(--ui-accent-soft)] text-[var(--ui-accent)]'
+      : 'border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)] hover:text-[var(--ui-text)]',
+  ].join(' ');
+  const traceTransformButtonClass = [
+    'min-h-11 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs font-semibold text-[var(--ui-text-muted)] transition-colors hover:bg-[var(--ui-surface-2)] hover:text-[var(--ui-text)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-[var(--ui-surface)] disabled:hover:text-[var(--ui-text-muted)]',
+  ].join(' ');
+  const deltaMarkerClass = (type: PhotoBoardDeltaStone['type']) => [
+    'pointer-events-none absolute z-20 grid h-4 w-4 place-items-center rounded-full border text-[9px] font-black leading-none shadow',
+    type === 'added'
+      ? 'right-0.5 top-0.5 border-[var(--ui-success)] bg-[var(--ui-success)] text-white'
+      : 'bottom-0.5 left-0.5 border-[var(--ui-danger)] bg-[var(--ui-danger)] text-white',
+  ].join(' ');
+  const deltaLegendMarkerClass = (type: PhotoBoardDeltaStone['type']) => [
+    'grid h-4 w-4 place-items-center rounded-full border text-[9px] font-black leading-none shadow-sm',
+    type === 'added'
+      ? 'border-[var(--ui-success)] bg-[var(--ui-success)] text-white'
+      : 'border-[var(--ui-danger)] bg-[var(--ui-danger)] text-white',
+  ].join(' ');
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-0 mobile-safe-inset mobile-safe-area-bottom md:p-2 lg:p-4">
+      {cameraCaptureOpen && (
+        <CameraCaptureModal
+          onCapture={handleCameraCapture}
+          onClose={() => setCameraCaptureOpen(false)}
+        />
+      )}
+      <div
+        className="ui-panel flex h-full max-h-none w-full max-w-5xl flex-col overflow-hidden rounded-none border shadow-xl md:max-h-[94vh] md:rounded-lg"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="photo-board-title"
+      >
+        <div className="ui-bar flex items-center justify-between border-b border-[var(--ui-border)] px-3 py-2 sm:px-4 sm:py-3">
+          <h2 id="photo-board-title" className="text-lg font-semibold text-[var(--ui-text)]">{t('board.photoBoard')}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="ui-control grid place-items-center rounded-lg text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)] hover:text-[var(--ui-text)]"
+            aria-label={t('board.closePhotoBoard')}
+          >
+            <FaTimes aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="grid border-b border-[var(--ui-border)] bg-[var(--ui-bar)] md:hidden" data-photo-board-mobile-tabs="true">
+          <div className="grid grid-cols-2">
+            <button
+              type="button"
+              className={mobileTabClass('photo')}
+              onClick={() => setMobileTab('photo')}
+              aria-pressed={mobileTab === 'photo'}
+              aria-controls="photo-board-photo-panel"
+              data-photo-board-mobile-tab="photo"
+            >
+              <span className="grid h-5 w-5 place-items-center rounded-full bg-[var(--ui-surface)] text-[11px]">1</span>
+              <span>{t('board.photo')}</span>
+              {photoUrl && <span className="rounded-full bg-[var(--ui-success-soft)] px-1.5 py-0.5 text-[10px] text-[var(--ui-success)]">{t('board.photoTabSet')}</span>}
+            </button>
+            <button
+              type="button"
+              className={mobileTabClass('trace')}
+              onClick={() => setMobileTab('trace')}
+              aria-pressed={mobileTab === 'trace'}
+              aria-controls="photo-board-trace-panel"
+              data-photo-board-mobile-tab="trace"
+            >
+              <span className="grid h-5 w-5 place-items-center rounded-full bg-[var(--ui-surface)] text-[11px]">2</span>
+              <span>{t('common.trace')}</span>
+              <span className="rounded-full bg-[var(--ui-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ui-text-muted)]">{counts.total}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 md:gap-4 md:p-4 lg:grid-cols-[minmax(260px,0.75fr)_minmax(360px,1fr)]">
+          <section
+            id="photo-board-photo-panel"
+            className={[mobileTab === 'photo' ? 'space-y-3' : 'hidden space-y-3 md:block'].join(' ')}
+            data-photo-board-panel="photo"
+          >
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                className="min-h-11 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-sm font-semibold text-[var(--ui-text)] hover:bg-[var(--ui-surface-2)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-[var(--ui-surface)]"
+                onClick={openCameraSource}
+                disabled={cameraUnavailable}
+                aria-label={cameraUnavailable ? t('board.noCameraDetectedForBoardPhoto') : t('board.takeBoardPhotoWithCamera')}
+                title={cameraButtonTitle}
+                data-photo-board-camera-state={cameraAvailability}
+                data-photo-board-live-camera={liveCameraSupported}
+              >
+                <span className="flex items-center justify-center gap-2">
+                  <FaCamera /> {cameraUnavailable ? t('board.noCamera') : t('board.camera')}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="min-h-11 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-sm font-semibold text-[var(--ui-text)] hover:bg-[var(--ui-surface-2)]"
+                onClick={() => galleryInputRef.current?.click()}
+                aria-label={t('board.chooseBoardPhotoFile')}
+                title={t('board.chooseBoardPhotoFile')}
+              >
+                <span className="flex items-center justify-center gap-2"><FaFolderOpen /> {t('board.photo')}</span>
+              </button>
+              <input
+                ref={cameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={handlePhotoInputChange}
+              />
+              <input
+                ref={galleryInputRef}
+                type="file"
+                accept={PHOTO_BOARD_IMAGE_ACCEPT}
+                className="hidden"
+                onChange={handlePhotoInputChange}
+              />
+            </div>
+            {cameraUnavailable && (
+              <div
+                className="rounded-lg border border-[var(--ui-warning)] bg-[var(--ui-warning-soft)] px-3 py-2 text-xs font-medium text-[var(--ui-warning)]"
+                data-photo-board-camera-unavailable="true"
+              >
+                {t('board.noCameraDetectedBanner')}
+              </div>
+            )}
+
+            <div className="overflow-hidden rounded-lg border border-[var(--ui-border)] bg-black/20">
+              {photoUrl ? (
+                <img
+                  src={photoUrl}
+                  alt={photoName || t('board.boardPhoto')}
+                  className="h-auto max-h-[42vh] w-full object-contain"
+                />
+              ) : (
+                <div
+                  className="grid aspect-[4/3] place-items-center bg-[var(--ui-surface)] text-sm ui-text-muted"
+                  data-photo-board-empty-source="true"
+                >
+                  <div className="grid place-items-center gap-2 text-center">
+                    <FaCamera size={28} aria-hidden="true" />
+                    <span>{t('board.noBoardPhotoSelected')}</span>
+                  </div>
+                </div>
+              )}
+            </div>
+            {photoError && (
+              <div
+                id="photo-board-photo-error"
+                className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300"
+                role="alert"
+                aria-live="assertive"
+                aria-atomic="true"
+                data-photo-board-photo-error="true"
+              >
+                <span className="sr-only">{t('common.error')}</span>
+                {photoError}
+              </div>
+            )}
+            {photoUrl && photoName ? (
+              <div
+                className="flex min-w-0 items-center gap-2 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs"
+                data-photo-board-source-name="true"
+              >
+                <span className="shrink-0 font-semibold text-[var(--ui-text-muted)]">{t('common.source')}</span>
+                <span className="min-w-0 truncate font-mono text-[var(--ui-text)]" title={photoName}>
+                  {photoName}
+                </span>
+              </div>
+            ) : null}
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1 text-sm">
+                <span className="ui-text-muted">{t('common.board')}</span>
+                <select
+                  value={boardSize}
+                  onChange={(event) => updateBoardSize(Number(event.target.value) as BoardSize)}
+                  className="min-h-11 w-full rounded-lg border ui-input px-3 py-2 text-[var(--ui-text)]"
+                >
+                  {BOARD_SIZES.map((size) => (
+                    <option key={size} value={size}>{size}x{size}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1 text-sm">
+                <span className="ui-text-muted">{t('newGame.komi')}</span>
+                <input
+                  type="number"
+                  step="0.5"
+                  value={komi}
+                  onChange={(event) => setKomi(Number(event.target.value))}
+                  className="min-h-11 w-full rounded-lg border ui-input px-3 py-2 text-[var(--ui-text)]"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label={t('newGame.nextPlayer')}>
+              {(['black', 'white'] as Player[]).map((player) => (
+                <button
+                  key={player}
+                  type="button"
+                  className={toolButtonClass(nextPlayer === player)}
+                  onClick={() => setNextPlayer(player)}
+                >
+                  {player === 'black' ? t('common.blackToPlay') : t('common.whiteToPlay')}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <section
+            id="photo-board-trace-panel"
+            className={[mobileTab === 'trace' ? 'min-w-0 space-y-3' : 'hidden min-w-0 space-y-3 md:block'].join(' ')}
+            data-photo-board-panel="trace"
+          >
+            <div className="grid grid-cols-3 gap-2" role="group" aria-label={t('common.traceTool')}>
+              <button
+                type="button"
+                className={toolButtonClass(tool === 'black')}
+                onClick={() => setTraceTool('black')}
+                title={t('board.traceBlackStonesHint', { hint: TRACE_TOOL_KEY_HINTS.black })}
+                aria-keyshortcuts="1 B"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <span className="h-4 w-4 rounded-full bg-black ring-1 ring-white/30" aria-hidden="true" /> {t('common.black')}
+                                  </span>
+              </button>
+              <button
+                type="button"
+                className={toolButtonClass(tool === 'white')}
+                onClick={() => setTraceTool('white')}
+                title={t('board.traceWhiteStonesHint', { hint: TRACE_TOOL_KEY_HINTS.white })}
+                aria-keyshortcuts="2 W"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <span className="h-4 w-4 rounded-full bg-white ring-1 ring-black/25" aria-hidden="true" /> {t('common.white')}
+                                  </span>
+              </button>
+              <button
+                type="button"
+                className={toolButtonClass(tool === 'erase')}
+                onClick={() => setTraceTool('erase')}
+                title={t('board.eraseTracedStonesHint', { hint: TRACE_TOOL_KEY_HINTS.erase })}
+                aria-keyshortcuts="3 E"
+              >
+                <span className="inline-flex items-center gap-2"><FaEraser /> {t('common.erase')}</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="min-h-11 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-sm font-semibold text-[var(--ui-text)] hover:bg-[var(--ui-surface-2)] disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={!photoUrl || isAutoTracing}
+                onClick={() => void autoTracePhoto()}
+                title={photoUrl ? t('board.autoTraceAlignedPhoto') : t('board.chooseBoardPhotoBeforeAutoTrace')}
+                data-photo-board-auto-trace="true"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <FaMagic aria-hidden="true" /> {isAutoTracing ? t('board.autoTracing') : t('board.autoTrace')}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="min-h-11 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-sm font-semibold text-[var(--ui-text)] hover:bg-[var(--ui-surface-2)] disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={!canUseCurrentBoard}
+                onClick={useCurrentBoard}
+                title={
+                  canUseCurrentBoard
+                    ? t('board.copyCurrentStonesIntoTrace', { count: currentBoardStoneCount })
+                    : t('board.noCurrentStonesToCopy')
+                }
+              >
+                <span className="inline-flex items-center gap-2">
+                  <FaLayerGroup aria-hidden="true" /> {t('board.useCurrent')}
+                </span>
+              </button>
+              <label className="flex min-h-11 items-center gap-2 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-sm font-semibold text-[var(--ui-text)]">
+                <span>{t('common.sensitivity')}</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={autoTraceSensitivity}
+                  onChange={(event) => updateAutoTraceSensitivity(Number.parseInt(event.target.value || '0', 10))}
+                  className="min-h-11 w-28 accent-[var(--ui-accent)]"
+                  aria-label={t('common.autoTraceSensitivity')}
+                  title={t('common.lowerDetectsFewerWeakStonesHigherDetectsMoreCand')}
+                  data-photo-board-auto-trace-sensitivity="true"
+                />
+                <span className="w-8 text-right text-xs ui-text-faint" data-photo-board-auto-trace-sensitivity-value="true">
+                  {autoTraceSensitivity}%
+                </span>
+              </label>
+              {currentBoardStoneCount > 0 && (
+                <span className="text-xs font-medium text-[var(--ui-text-muted)]">
+                  {t('board.currentStoneCount', { count: currentBoardStoneCount })}
+                </span>
+              )}
+              {autoTraceStatus && (
+                <span className="basis-full text-xs font-medium text-[var(--ui-text-muted)]" data-photo-board-auto-trace-status="true">
+                  {autoTraceStatus}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('board.traceBoardTransforms')}>
+              <button
+                type="button"
+                className={traceTransformButtonClass}
+                disabled={!canTransformTrace}
+                onClick={() => transformTrace('rotate-left')}
+                title={transformTraceTitle}
+                aria-label={t('board.rotateTracedBoardLeft')}
+                data-photo-board-transform="rotate-left"
+              >
+                <span className="inline-flex items-center gap-1.5"><FaUndo aria-hidden="true" /> {t('common.rotateL')}</span>
+              </button>
+              <button
+                type="button"
+                className={traceTransformButtonClass}
+                disabled={!canTransformTrace}
+                onClick={() => transformTrace('rotate-right')}
+                title={transformTraceTitle}
+                aria-label={t('board.rotateTracedBoardRight')}
+                data-photo-board-transform="rotate-right"
+              >
+                <span className="inline-flex items-center gap-1.5"><FaRedo aria-hidden="true" /> {t('common.rotateR')}</span>
+              </button>
+              <button
+                type="button"
+                className={traceTransformButtonClass}
+                disabled={!canTransformTrace}
+                onClick={() => transformTrace('flip-horizontal')}
+                title={transformTraceTitle}
+                aria-label={t('board.flipTracedBoardHorizontally')}
+                data-photo-board-transform="flip-horizontal"
+              >
+                <span className="inline-flex items-center gap-1.5"><FaArrowsAltH aria-hidden="true" /> {t('common.flipH')}</span>
+              </button>
+              <button
+                type="button"
+                className={traceTransformButtonClass}
+                disabled={!canTransformTrace}
+                onClick={() => transformTrace('flip-vertical')}
+                title={transformTraceTitle}
+                aria-label={t('board.flipTracedBoardVertically')}
+                data-photo-board-transform="flip-vertical"
+              >
+                <span className="inline-flex items-center gap-1.5"><FaArrowsAltV aria-hidden="true" /> {t('common.flipV')}</span>
+              </button>
+              <button
+                type="button"
+                className={traceTransformButtonClass}
+                disabled={!canTransformTrace}
+                onClick={swapTraceColors}
+                title={canTransformTrace ? t('board.swapTracedColorsTitle') : t('board.traceStonesBeforeSwapping')}
+                aria-label={t('common.swapTracedStoneColors')}
+                data-photo-board-transform="swap-colors"
+              >
+                <span className="inline-flex items-center gap-1.5"><FaExchangeAlt aria-hidden="true" /> {t('common.swap')}</span>
+              </button>
+            </div>
+
+            {currentBoard && (
+              <div
+                className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2"
+                data-photo-board-delta-summary="true"
+              >
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide ui-text-faint">
+                    {t('common.currentDiff')}
+                                      </div>
+                  <div className="flex items-center gap-2">
+                    <div className="text-xs ui-text-faint">
+                      {canCompareCurrentBoard ? t('board.deltaChangeCount', { count: deltaCounts.total }) : t('common.sizeMismatch')}
+                    </div>
+                    <button
+                      type="button"
+                      className={deltaOverlayToggleClass(showDeltaOverlay)}
+                      onClick={() => setShowDeltaOverlay((value) => !value)}
+                      disabled={!canCompareCurrentBoard || deltaCounts.total === 0}
+                      aria-pressed={showDeltaOverlay}
+                      title={showDeltaOverlay ? t('board.hideDiffMarkers') : t('board.showDiffMarkers')}
+                      data-photo-board-delta-toggle="true"
+                    >
+                      {t('board.overlayState', { state: showDeltaOverlay ? t('common.on') : t('common.off') })}
+                    </button>
+                  </div>
+                </div>
+                {canCompareCurrentBoard ? (
+                  <div className="grid gap-2">
+                    <div
+                      className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-[var(--ui-text-muted)]"
+                      aria-label={t('board.photoBoardDiffLegend')}
+                      data-photo-board-delta-legend="true"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <span className={deltaLegendMarkerClass('added')} aria-hidden="true">+</span>
+                        {t('common.addedInTrace')}
+                                              </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className={deltaLegendMarkerClass('removed')} aria-hidden="true">-</span>
+                        {t('common.missingFromTrace')}
+                                              </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {deltaCounts.total === 0 && (
+                        <span className={deltaChipClass('matched')}>{t('common.matched')}</span>
+                      )}
+                      {deltaCounts.addedBlack > 0 && (
+                        <span className={deltaChipClass('added')}>{deltaCountLabel('added', 'black', deltaCounts.addedBlack)}</span>
+                      )}
+                      {deltaCounts.addedWhite > 0 && (
+                        <span className={deltaChipClass('added')}>{deltaCountLabel('added', 'white', deltaCounts.addedWhite)}</span>
+                      )}
+                      {deltaCounts.removedBlack > 0 && (
+                        <span className={deltaChipClass('removed')}>{deltaCountLabel('removed', 'black', deltaCounts.removedBlack)}</span>
+                      )}
+                      {deltaCounts.removedWhite > 0 && (
+                        <span className={deltaChipClass('removed')}>{deltaCountLabel('removed', 'white', deltaCounts.removedWhite)}</span>
+                      )}
+                      {playMoveDelta && (
+                        <span className={deltaChipClass('move')}>
+                          Move {playMoveDelta.player === 'black' ? 'B' : 'W'} {gtpPoint(playMoveDelta.y * boardSize + playMoveDelta.x, boardSize)}
+                        </span>
+                      )}
+                    </div>
+                    {deltaSummary.items.length > 0 && (
+                      <div
+                        className="flex flex-wrap gap-1"
+                        aria-label={t('common.changedIntersections')}
+                        data-photo-board-delta-list="true"
+                      >
+                        {deltaSummary.items.map((item, index) => (
+                          <span
+                            key={`${item.type}-${item.player}-${item.x}-${item.y}-${index}`}
+                            className={deltaChipClass(item.type)}
+                            title={`${item.type === 'added' ? 'Added' : 'Removed'} ${item.player} at ${item.pointLabel}`}
+                            data-photo-board-delta-list-item={item.type}
+                            data-photo-board-delta-list-player={item.player}
+                          >
+                            {item.label}
+                          </span>
+                        ))}
+                        {deltaSummary.hiddenCount > 0 && (
+                          <span className={deltaChipClass('matched')} data-photo-board-delta-list-more="true">
+                            +{deltaSummary.hiddenCount} more
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-xs text-[var(--ui-text-muted)]">
+                    Current board is {currentBoardSize ?? '?'}x{currentBoardSize ?? '?'}.
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] p-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-2 text-sm font-medium text-[var(--ui-text)]">
+                  <input
+                    type="checkbox"
+                    checked={!!photoUrl && photoUnderlay}
+                    disabled={!photoUrl}
+                    onChange={(event) => setPhotoUnderlay(event.target.checked)}
+                    className="h-4 w-4 accent-[var(--ui-accent)] disabled:opacity-50"
+                  />
+                  {t('board.photoUnderGrid')}
+                </label>
+                <label className="ml-auto flex items-center gap-2 text-sm">
+                  <span className="ui-text-muted">{t('common.fit')}</span>
+                  <select
+                    value={photoFit}
+                    onChange={(event) => setPhotoFit(event.target.value as PhotoFit)}
+                    disabled={!photoUrl || !photoUnderlay}
+                    className="ui-input rounded border px-2 py-1 text-sm text-[var(--ui-text)] disabled:opacity-50"
+                    aria-label={t('board.photoUnderlayFit')}
+                  >
+                    <option value="cover">{t('common.cover')}</option>
+                    <option value="contain">{t('common.contain')}</option>
+                  </select>
+                </label>
+              </div>
+              <label className="mt-3 grid grid-cols-[auto_minmax(0,1fr)_3rem] items-center gap-2 text-xs">
+                <span className="ui-text-muted">{t('common.opacity')}</span>
+                <input
+                  type="range"
+                  min={0.15}
+                  max={0.85}
+                  step={0.05}
+                  value={photoOpacity}
+                  disabled={!photoUrl || !photoUnderlay}
+                  onChange={(event) => setPhotoOpacity(Number(event.target.value))}
+                  className="w-full accent-[var(--ui-accent)] disabled:opacity-50"
+                  aria-label={t('board.photoUnderlayOpacity')}
+                />
+                <span className="text-right font-mono text-[var(--ui-text-muted)]">
+                  {Math.round(photoOpacity * 100)}%
+                </span>
+              </label>
+              <div className="mt-3 grid gap-2" data-photo-board-photo-align="true">
+                <label className="grid grid-cols-[auto_minmax(0,1fr)_3.5rem] items-center gap-2 text-xs">
+                  <span className="ui-text-muted">{t('common.zoom')}</span>
+                  <input
+                    type="range"
+                    min={1}
+                    max={3}
+                    step={0.05}
+                    value={photoZoom}
+                    disabled={photoAlignmentDisabled}
+                    onChange={(event) => setPhotoZoom(Number(event.target.value))}
+                    className="w-full accent-[var(--ui-accent)] disabled:opacity-50"
+                    aria-label={t('board.photoUnderlayZoom')}
+                    data-photo-board-photo-zoom="true"
+                  />
+                  <span className="text-right font-mono text-[var(--ui-text-muted)]">
+                    {photoZoom.toFixed(2)}x
+                  </span>
+                </label>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <label className="grid grid-cols-[auto_minmax(0,1fr)_3rem] items-center gap-2 text-xs">
+                    <span className="ui-text-muted">X</span>
+                    <input
+                      type="range"
+                      min={-50}
+                      max={50}
+                      step={1}
+                      value={photoOffsetX}
+                      disabled={photoAlignmentDisabled}
+                      onChange={(event) => setPhotoOffsetX(Number(event.target.value))}
+                      className="w-full accent-[var(--ui-accent)] disabled:opacity-50"
+                      aria-label={t('analysis.photoUnderlayHorizontalPosition')}
+                      data-photo-board-photo-offset-x="true"
+                    />
+                    <span className="text-right font-mono text-[var(--ui-text-muted)]">
+                      {photoOffsetX}%
+                    </span>
+                  </label>
+                  <label className="grid grid-cols-[auto_minmax(0,1fr)_3rem] items-center gap-2 text-xs">
+                    <span className="ui-text-muted">Y</span>
+                    <input
+                      type="range"
+                      min={-50}
+                      max={50}
+                      step={1}
+                      value={photoOffsetY}
+                      disabled={photoAlignmentDisabled}
+                      onChange={(event) => setPhotoOffsetY(Number(event.target.value))}
+                      className="w-full accent-[var(--ui-accent)] disabled:opacity-50"
+                      aria-label={t('analysis.photoUnderlayVerticalPosition')}
+                      data-photo-board-photo-offset-y="true"
+                    />
+                    <span className="text-right font-mono text-[var(--ui-text-muted)]">
+                      {photoOffsetY}%
+                    </span>
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className={traceTransformButtonClass}
+                    disabled={photoAlignmentDisabled}
+                    onClick={() => rotatePhoto(-90)}
+                    title={t('board.rotatePhotoUnderlayLeft')}
+                    aria-label={t('board.rotatePhotoUnderlayLeft')}
+                    data-photo-board-photo-rotate="left"
+                  >
+                    <span className="inline-flex items-center gap-1.5"><FaUndo aria-hidden="true" /> {t('common.rotateL')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={traceTransformButtonClass}
+                    disabled={photoAlignmentDisabled}
+                    onClick={() => rotatePhoto(90)}
+                    title={t('board.rotatePhotoUnderlayRight')}
+                    aria-label={t('board.rotatePhotoUnderlayRight')}
+                    data-photo-board-photo-rotate="right"
+                  >
+                    <span className="inline-flex items-center gap-1.5"><FaRedo aria-hidden="true" /> {t('common.rotateR')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={traceTransformButtonClass}
+                    disabled={photoAlignmentDisabled || !hasPhotoAlignmentChanges}
+                    onClick={resetPhotoAlignment}
+                    title={t('board.resetPhotoUnderlayAlignment')}
+                    aria-label={t('board.resetPhotoUnderlayAlignment')}
+                    data-photo-board-photo-reset="true"
+                  >
+                    {t('common.reset')}
+                                      </button>
+                  <span
+                    className="ml-auto text-xs font-mono text-[var(--ui-text-muted)]"
+                    data-photo-board-photo-rotation="true"
+                  >
+                    {photoRotation}deg
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="mx-auto w-full max-w-[min(78vh,640px)] rounded-lg border border-[var(--ui-border)] bg-[#c89a55] p-2 shadow-inner">
+              <div
+                className="relative overflow-hidden rounded border border-black/35 bg-[#d7ad68]"
+                aria-label={t('board.traceBoardAria', { size: boardSize })}
+              >
+                {photoUrl && photoUnderlay && (
+                  <img
+                    src={photoUrl}
+                    alt=""
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 h-full w-full"
+                    style={{
+                      opacity: photoOpacity,
+                      objectFit: photoFit,
+                      objectPosition: `${50 + photoOffsetX}% ${50 + photoOffsetY}%`,
+                      transform: `scale(${photoZoom}) rotate(${photoRotation}deg)`,
+                      transformOrigin: 'center',
+                    }}
+                  />
+                )}
+                <div
+                  ref={traceBoardRef}
+                  className="relative z-10 grid"
+                  style={{ gridTemplateColumns: `repeat(${boardSize}, minmax(0, 1fr))` }}
+                  onPointerMove={handleTracePointerMove}
+                  onPointerUp={endTracePaint}
+                  onPointerCancel={endTracePaint}
+                  onPointerLeave={endTracePaint}
+                  data-photo-board-trace-grid="true"
+                >
+                  {stones.map((stone, index) => {
+                    const deltaOverlay = traceDeltaByIndex.get(index) ?? [];
+                    return (
+                      <button
+                        key={`${boardSize}-${index}`}
+                        type="button"
+                        data-photo-board-point="true"
+                        data-photo-board-index={index}
+                        className={[
+                          'relative aspect-square touch-none select-none border border-black/25 focus:z-10 focus:outline-none focus:ring-2 focus:ring-[var(--ui-accent)]',
+                          photoUrl && photoUnderlay
+                            ? 'bg-[#d7ad68]/45 hover:bg-[#e5bd78]/60'
+                            : 'bg-[#d7ad68] hover:bg-[#e5bd78]',
+                        ].join(' ')}
+                        onPointerDown={(event) => {
+                          if (event.button !== 0) return;
+                          event.preventDefault();
+                          const activeElement = event.currentTarget.ownerDocument.activeElement;
+                          if (activeElement instanceof HTMLElement && activeElement !== event.currentTarget) {
+                            activeElement.blur();
+                          }
+                          event.currentTarget.focus({ preventScroll: true });
+                          ignoreNextTraceClickRef.current = true;
+                          beginTracePaint(index, event.currentTarget, event.pointerId);
+                        }}
+                        onClick={() => {
+                          if (ignoreNextTraceClickRef.current) {
+                            ignoreNextTraceClickRef.current = false;
+                            return;
+                          }
+                          setStoneAt(index, getPhotoBoardTracePaintValue(stones[index] ?? null, toolRef.current));
+                        }}
+                        aria-label={`${gtpPoint(index, boardSize)} ${stoneLabel(stone)}`}
+                      >
+                        {stone && (
+                          <span
+                            aria-hidden="true"
+                            className={[
+                              'absolute left-1/2 top-1/2 block h-[72%] w-[72%] -translate-x-1/2 -translate-y-1/2 rounded-full shadow-md',
+                              stone === 'black'
+                                ? 'bg-gradient-to-br from-zinc-700 to-black'
+                                : 'bg-gradient-to-br from-white to-zinc-200 ring-1 ring-black/20',
+                            ].join(' ')}
+                          />
+                        )}
+                        {showDeltaOverlay && deltaOverlay.length > 0 && (
+                          <span
+                            aria-hidden="true"
+                            data-photo-board-delta-overlay={deltaOverlay.map((item) => item.type).join(' ')}
+                          >
+                            {deltaOverlay.map((item) => (
+                              <span
+                                key={`${item.type}-${item.player}`}
+                                className={deltaMarkerClass(item.type)}
+                                data-photo-board-delta-marker={item.type}
+                                data-photo-board-delta-player={item.player}
+                              >
+                                {item.type === 'added' ? '+' : '-'}
+                              </span>
+                            ))}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-lg bg-[var(--ui-surface)] px-2 py-2">
+                <div className="text-[11px] uppercase tracking-wide ui-text-faint">{t('common.black')}</div>
+                <div className="text-sm font-semibold">{counts.black}</div>
+              </div>
+              <div className="rounded-lg bg-[var(--ui-surface)] px-2 py-2">
+                <div className="text-[11px] uppercase tracking-wide ui-text-faint">{t('common.white')}</div>
+                <div className="text-sm font-semibold">{counts.white}</div>
+              </div>
+              <div className="rounded-lg bg-[var(--ui-surface)] px-2 py-2">
+                <div className="text-[11px] uppercase tracking-wide ui-text-faint">{t('common.total')}</div>
+                <div className="text-sm font-semibold">{counts.total}</div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div className="ui-bar flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ui-border)] px-3 py-2 sm:px-4 sm:py-3">
+          <button
+            type="button"
+            className="min-h-11 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-2 text-sm font-semibold text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)] hover:text-[var(--ui-text)] disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={!canClearBoard}
+            onClick={clearBoard}
+            title={clearBoardTitle}
+            data-photo-board-clear="true"
+          >
+            <span className="inline-flex items-center gap-2"><FaTrash /> {t('common.clear')}</span>
+          </button>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              className="min-h-11 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-2 text-sm font-semibold text-[var(--ui-text)] hover:bg-[var(--ui-surface-2)]"
+              onClick={onClose}
+            >
+              {t('common.cancel')}
+                          </button>
+            {onPlayMove && (
+              <button
+                type="button"
+                className="min-h-11 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-2 text-sm font-semibold text-[var(--ui-text)] hover:bg-[var(--ui-surface-2)] disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={!playMoveDelta}
+                onClick={playMove}
+                title={
+                  playMoveDelta
+                    ? t('board.playMoveAtPoint', {
+                        player: playMoveDelta.player === 'black' ? t('common.black') : t('common.white'),
+                        point: gtpPoint(playMoveDelta.y * boardSize + playMoveDelta.x, boardSize),
+                      })
+                    : t('board.traceExactlyOneNextPlayerStone')
+                }
+              >
+                <span className="inline-flex items-center gap-2">
+                  <FaPlay aria-hidden="true" /> {t('board.playMove')}
+                </span>
+              </button>
+            )}
+            {onAddSetupStones && (
+              <button
+                type="button"
+                className="min-h-11 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-2 text-sm font-semibold text-[var(--ui-text)] hover:bg-[var(--ui-surface-2)] disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={!canAddToCurrent}
+                onClick={addToCurrent}
+                title={addToCurrentTitle}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <FaLayerGroup aria-hidden="true" /> {t('board.addToCurrent')}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="min-h-11 rounded-lg border border-[var(--ui-accent)] bg-[var(--ui-accent)] px-4 py-2 text-sm font-semibold text-[var(--ui-accent-contrast)] disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={counts.total === 0}
+              onClick={importBoard}
+              title={importBoardTitle}
+              data-photo-board-import="true"
+            >
+              {t('board.importPosition')}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+PhotoBoardModal.displayName = 'PhotoBoardModal';

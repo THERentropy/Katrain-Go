@@ -1,0 +1,36 @@
+# Proper nouns, key names, and format examples that must never be translated.
+# One entry per line; exact match after trim. Lines starting with # are comments.
+
+# Key names shown in shortcut/keyboard UI
+Web
+Space
+Tab
+Esc
+Enter
+Ctrl
+Alt
+Shift
+Cmd
+Meta
+
+# Brand / proper nouns
+Kaya
+KaTrain
+KataGo
+OGS
+Sensei's Library
+Hikaru
+Pebble
+Reed
+Onyx
+Tengen
+Anchor
+Cascade
+Ember
+Willow
+Magpie
+Wanderer
+
+# SGF / URL format examples in placeholders
+(;GM[1]...) or https://online-go.com/game/12345
+(;GM[1]...) 或 https://online-go.com/game/12345

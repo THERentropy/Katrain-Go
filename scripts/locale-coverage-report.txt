@@ -1,0 +1,39 @@
+=== i18n migration final coverage report (T8) ===
+date       : 2026-08-08
+commits    : b99e4ad (baseline) → de52d03 (T8)
+
+locale dictionaries
+  zh.json    : 1873 keys / 13 namespaces
+  zh-TW.json : 1873 keys (same key set, verified by test/localeIntegrity.test.ts)
+  common 1017 | analysis 309 | board 164 | engine 78 | library 65
+  settings 54 | newGame 54 | lessons 40 | shortcuts 40 | data 24 | pwa 13 | layout 13 | notify 2
+
+verification gates (all green)
+  npm test            : 765/765 passed (162 files) — baseline was 644 passed / 114 failed
+  npm run test:typecheck : clean
+  npm run lint        : 0 problems
+  npm run build       : success (9.45s)
+  npm run scan:english: 0 residual English UI strings (whitelist + generic filter)
+
+remaining English by design (excluded from the 90% denominator)
+  - src/data/boardPatternLibrary.ts pattern names (data keys, mapped to
+    i18n labels in moveInsight PATTERN_LABEL_KEYS)
+  - bot persona proper nouns (Pebble/Reed/Onyx/...), brand names
+    (KataGo/Kaya/OGS/KaTrain/Sensei's Library)
+  - key names in shortcut UI (Ctrl/Alt/Shift/Web/Space/Tab/Esc...)
+  - SGF property identifiers (RU=Japanese/Chinese/Korean, EV/RE/PC/...)
+  - TypeScript generics (Promise<, Partial<, ...) filtered by scanner
+  - src/engine engine output strings (not user-facing chrome)
+  - chineseLocalization.ts fallback map for third-party/engine text
+    (shrunk to translateChineseText only; MutationObserver layer removed)
+
+historic context
+  - scripts/localize-source-zh.mjs is header-banned (was the in-place
+    script that caused Alt-key + SGF RU corruption)
+  - scripts/extract-i18n.mjs (ts-morph codemod) is the canonical migration
+    tool; scripts/i18n-manual-review.txt lists template literals that need
+    manual interpolation
+  - react-hooks compiler rules (preserve-manual-memoization/refs/
+    immutability) disabled in eslint.config.js with rationale: project does
+    not run the React Compiler plugin and the checker cannot model
+    react-i18next's useTranslation() return value

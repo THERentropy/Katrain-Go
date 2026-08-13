@@ -1,0 +1,195 @@
+import React from 'react';
+import { FaCog, FaGamepad, FaMouse, FaSearch, FaTimes } from 'react-icons/fa';
+import {
+  filterShortcutGroups,
+  getShortcutBindings,
+  getShortcutGroups,
+  loadShortcutOverrides,
+  SHORTCUTS_UPDATED_EVENT,
+  shortcutDisplay,
+} from '../utils/shortcuts';
+import { useEscapeToClose } from '../hooks/useEscapeToClose';
+import { Trans, useTranslation } from 'react-i18next';
+
+interface KeyboardHelpModalProps {
+  onClose: () => void;
+  onOpenShortcutSettings?: () => void;
+}
+
+const GAMEPAD_HELP = [
+  { controlKey: 'shortcuts.dpadLeftStick', actionKey: 'shortcuts.prevNextMoveBranch' },
+  { controlKey: 'shortcuts.rightStick', actionKey: 'shortcuts.prevNextMoveBranch' },
+  { controlKey: 'shortcuts.lbRb', actionKey: 'shortcuts.backForward10Moves' },
+  { controlKey: 'shortcuts.selectStart', actionKey: 'shortcuts.goToStartEnd' },
+  { controlKey: 'shortcuts.bA', actionKey: 'shortcuts.prevNextMove' },
+];
+
+const POINTER_HELP = [
+  { controlKey: 'shortcuts.pinch', actionKey: 'shortcuts.zoomBoardTouch' },
+  { controlKey: 'shortcuts.wheel', actionKey: 'shortcuts.wheelPrevNextMove' },
+  { controlKey: 'shortcuts.shiftWheel', actionKey: 'shortcuts.wheelPrevNextMistake' },
+];
+
+export const KeyboardHelpModal: React.FC<KeyboardHelpModalProps> = ({ onClose, onOpenShortcutSettings }) => {
+  const { t } = useTranslation();
+  useEscapeToClose(onClose);
+  const [overrides, setOverrides] = React.useState(() => loadShortcutOverrides());
+  const [query, setQuery] = React.useState('');
+
+  React.useEffect(() => {
+    const refresh = () => setOverrides(loadShortcutOverrides());
+    window.addEventListener(SHORTCUTS_UPDATED_EVENT, refresh);
+    return () => window.removeEventListener(SHORTCUTS_UPDATED_EVENT, refresh);
+  }, []);
+
+  const groups = React.useMemo(() => getShortcutGroups(overrides), [overrides]);
+  const normalizedQuery = query.trim().toLowerCase();
+  const visibleGroups = React.useMemo(
+    () => filterShortcutGroups(groups, normalizedQuery),
+    [groups, normalizedQuery]
+  );
+  const visibleShortcutCount = visibleGroups.reduce((count, group) => count + group.shortcuts.length, 0);
+  const helpShortcutLabel = shortcutDisplay(getShortcutBindings('keyboard-help', overrides));
+  const closeShortcutLabel = shortcutDisplay(getShortcutBindings('escape', overrides));
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-6 mobile-safe-inset mobile-safe-area-bottom">
+      <div
+        className="ui-panel rounded-lg shadow-xl w-[92vw] max-w-[800px] max-h-[90dvh] overflow-hidden flex flex-col border"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="keyboard-help-title"
+      >
+        <div className="flex items-center justify-between p-4 border-b border-[var(--ui-border)] ui-bar">
+          <div className="min-w-0">
+            <h2 id="keyboard-help-title" className="text-lg font-semibold text-[var(--ui-text)]">
+              {t('shortcuts.keyboardShortcuts')}
+                          </h2>
+            <div className="mt-0.5 text-xs ui-text-faint" aria-live="polite" data-keyboard-help-count="true">
+              {t('shortcuts.commandCount', { count: visibleShortcutCount })}
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            {onOpenShortcutSettings && (
+              <button
+                type="button"
+                className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 text-xs font-semibold text-[var(--ui-text-muted)] transition-colors hover:border-[var(--ui-accent)] hover:text-[var(--ui-text)]"
+                onClick={onOpenShortcutSettings}
+                data-keyboard-help-customize="true"
+              >
+                <FaCog aria-hidden="true" size={12} />
+                <span>{t('common.customize')}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="ui-control grid shrink-0 place-items-center rounded-lg text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)] hover:text-[var(--ui-text)]"
+              aria-label={t('shortcuts.closeKeyboardShortcuts')}
+            >
+              <FaTimes aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        <div className="p-4 overflow-y-auto overscroll-contain">
+          <label className="relative mb-4 block">
+            <FaSearch
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ui-text-faint)]"
+              aria-hidden="true"
+              size={12}
+            />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.currentTarget.value)}
+              className="ui-input h-11 w-full rounded-lg border py-2 pl-8 pr-12 text-sm text-[var(--ui-text)]"
+              placeholder={t('shortcuts.searchShortcuts')}
+              aria-label={t('shortcuts.searchShortcuts')}
+              data-keyboard-help-search="true"
+            />
+            {query && (
+              <button
+                type="button"
+                className="absolute right-1 top-1/2 grid min-h-11 min-w-11 -translate-y-1/2 place-items-center rounded-lg text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)] hover:text-[var(--ui-text)]"
+                onClick={() => setQuery('')}
+                aria-label={t('shortcuts.clearShortcutSearch')}
+              >
+                <FaTimes aria-hidden="true" size={11} />
+              </button>
+            )}
+          </label>
+          <div className="mb-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <section className="ui-surface rounded-lg border p-3" data-keyboard-help-gamepad="true">
+              <div className="mb-2 flex items-center gap-2 border-b border-[var(--ui-border)] pb-2">
+                <FaGamepad aria-hidden="true" className="text-[var(--ui-accent)]" />
+                <h3 className="text-sm font-semibold text-[var(--ui-text)]">{t('settings.gamepad')}</h3>
+              </div>
+              <div className="grid grid-cols-1 gap-1">
+                {GAMEPAD_HELP.map((item) => (
+                  <div key={item.controlKey} className="flex items-center justify-between gap-3 rounded-md bg-[var(--ui-surface-2)] px-2 py-1.5 text-sm">
+                    <span className="ui-text-faint">{t(item.actionKey)}</span>
+                    <kbd className="shrink-0 rounded bg-[var(--ui-panel)] px-2 py-0.5 text-xs font-mono text-[var(--ui-text)]">
+                      {t(item.controlKey)}
+                    </kbd>
+                  </div>
+                ))}
+              </div>
+            </section>
+            <section className="ui-surface rounded-lg border p-3" data-keyboard-help-pointer="true">
+              <div className="mb-2 flex items-center gap-2 border-b border-[var(--ui-border)] pb-2">
+                <FaMouse aria-hidden="true" className="text-[var(--ui-accent)]" />
+                <h3 className="text-sm font-semibold text-[var(--ui-text)]">{t('shortcuts.touchTrackpadMouse')}</h3>
+              </div>
+              <div className="grid grid-cols-1 gap-1">
+                {POINTER_HELP.map((item) => (
+                  <div key={item.controlKey} className="flex items-center justify-between gap-3 rounded-md bg-[var(--ui-surface-2)] px-2 py-1.5 text-sm">
+                    <span className="ui-text-faint">{t(item.actionKey)}</span>
+                    <kbd className="shrink-0 rounded bg-[var(--ui-panel)] px-2 py-0.5 text-xs font-mono text-[var(--ui-text)]">
+                      {t(item.controlKey)}
+                    </kbd>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {visibleGroups.map((category) => (
+              <div key={category.title} className="ui-surface rounded-lg p-3 border">
+                <h3 className="text-sm font-semibold text-[var(--ui-text)] mb-2 pb-2 border-b border-[var(--ui-border)]">
+                  {category.title}
+                </h3>
+                <div className="space-y-1">
+                  {category.shortcuts.map((shortcut) => (
+                    <div key={shortcut.id} className="flex items-center justify-between text-sm">
+                      <span className="ui-text-faint">{shortcut.label}</span>
+                      <kbd className="px-2 py-0.5 ui-surface-2 rounded text-xs font-mono text-[var(--ui-text)] ml-2 whitespace-nowrap">
+                        {shortcutDisplay(shortcut.bindings)}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+          {normalizedQuery && visibleGroups.length === 0 && (
+            <div className="ui-surface rounded-lg border p-4 text-sm ui-text-muted" data-keyboard-help-empty="true">
+              {t('shortcuts.noShortcutsMatchQuery', { query: query.trim() })}
+            </div>
+          )}
+        </div>
+        <div className="p-3 border-t border-[var(--ui-border)] text-center">
+          <span className="text-xs ui-text-faint">
+            <Trans
+              i18nKey="shortcuts.pressShortcutToClose"
+              values={{ help: helpShortcutLabel, close: closeShortcutLabel }}
+              components={{
+                k1: <kbd className="px-1.5 py-0.5 ui-surface-2 rounded text-xs font-mono text-[var(--ui-text)]" />,
+                k2: <kbd className="px-1.5 py-0.5 ui-surface-2 rounded text-xs font-mono text-[var(--ui-text)]" />,
+              }}
+            />
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};

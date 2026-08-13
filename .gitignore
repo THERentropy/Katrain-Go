@@ -1,0 +1,55 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+.external/
+*.local
+
+# Android / Gradle build artifacts
+# android/ sources ARE tracked (app/src Java plugin, build.gradle, gradle
+# wrapper); android/.gitignore excludes build/, assets/public, local.properties.
+build/
+.gradle/
+
+# KataGo models (fetched via script)
+public/models/*.bin.gz
+public/models/*.txt.gz
+!public/models/katago-small.bin.gz
+public/tfjs/*.wasm
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+/.reasonix/
+/.qoder/
+/.claude/
+/Cute-Go-main/
+/badukai-main/
+
+# Model conversion intermediates (regenerable)
+out-onnx/
+out-onnx-v2/
+tmp/
+
+# Python
+__pycache__/
+*.pyc
+/katago_opencl/
+
+# Large model files (fetch or convert on demand)
+*.bin.gz

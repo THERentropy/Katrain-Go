@@ -1,0 +1,31 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+describe('RightPanel layout', () => {
+  it('keeps bottom content from ending flush against the viewport', () => {
+    const source = readFileSync('src/components/layout/RightPanel.tsx', 'utf8');
+
+    expect(source).toContain('flex-1 min-h-0 overflow-y-auto overscroll-contain pb-3');
+  });
+
+  it('uses strict integer draft parsing for branch number edits', () => {
+    const source = readFileSync('src/components/layout/RightPanel.tsx', 'utf8');
+
+    expect(source).toContain("import { parseIntegerDraft } from '../../utils/numberDraft'");
+    expect(source).toContain('const parsed = parseIntegerDraft(branchIndexDraft)');
+    expect(source).not.toContain('Number.parseInt(branchIndexDraft.trim()');
+    expect(source).toMatch(/type="number"[\s\S]{0,420}aria-label=\{t\('board\.branchNumber'\)\}/);
+  });
+
+  it('uses current-line step numbers for setup-only positions', () => {
+    const source = readFileSync('src/components/layout/RightPanel.tsx', 'utf8');
+    const notesSource = readFileSync('src/components/NotesPanel.tsx', 'utf8');
+
+    expect(source).toContain('getCurrentLineMoveNumber');
+    expect(source).toContain('currentMoveNumber={currentMoveNumber}');
+    expect(source).not.toContain('currentMoveNumber={moveHistory.length}');
+    expect(source).not.toContain('moveHistory: Move[]');
+    expect(notesSource).toContain('const depth = getCurrentLineMoveNumber(currentNode)');
+    expect(notesSource).not.toContain('const depth = currentNode.gameState.moveHistory.length');
+  });
+});

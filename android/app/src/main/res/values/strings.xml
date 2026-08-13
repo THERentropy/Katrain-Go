@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Web KaTrain</string>
+    <string name="title_activity_main">Web KaTrain</string>
+    <string name="package_name">app.webkatrain</string>
+    <string name="custom_url_scheme">app.webkatrain</string>
+</resources>

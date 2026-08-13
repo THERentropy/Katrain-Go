@@ -1,0 +1,3945 @@
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { shallow } from 'zustand/shallow';
+import { useGameStore } from '../store/gameStore';
+import { GoBoard } from './GoBoard';
+import { AnalysisCommandBar } from './AnalysisCommandBar';
+import { CandidatePvTiles } from './CandidatePvTiles';
+import { EditToolbar } from './EditToolbar';
+import { ManualScorePanel } from './ManualScorePanel';
+import type { GameInfoValues, AiConfigValues, TimerConfigValues } from './NewGameModal';
+import { downloadSgfFromTree, formatSgfDate, generateSgfFromTree, getImportedSgfNameFromProperties, parseSgf, type KaTrainSgfExportOptions } from '../utils/sgf';
+import { copyBoardImage, downloadBoardImage } from '../utils/boardImageExport';
+import { buildShareUrl, decodeSgfFromFragment, MAX_SHARE_URL_LENGTH } from '../utils/shareLink';
+import { pickSharedImportText, readSharedFromQuery } from '../utils/pwaOpen';
+import { AUTO_SAVE_MAX_LABEL, clearAutoSavedGame, readAutoSavedGame, writeAutoSavedGame, type AutoSavedGame } from '../utils/autoSave';
+import {
+  LIBRARY_CURRENT_FOLDER_STORAGE_KEY,
+  createLibraryItem,
+  getLibraryFolderOptions,
+  getLibrarySaveTargetFolderId,
+  getUniqueLibraryItemName,
+  loadLibrary,
+  saveLibrary,
+  suggestLibraryItemNameFromSgf,
+  updateLibraryFileSgf,
+  updateLibraryItem,
+  type LibraryFile,
+  type LibraryFolderOption,
+} from '../utils/library';
+import { loadSgfOrOgs } from '../utils/ogs';
+import type { CandidateMove, EditTool, GameNode, Player } from '../types';
+import { DEFAULT_BOARD_SIZE } from '../types';
+import { parseGtpMove } from '../lib/gtp';
+import { computeJapaneseManualScoreFromOwnership, formatResultScoreLead, roundToHalf } from '../utils/manualScore';
+import { computeManualScoreEstimate, estimateDeadStonesByPlayout, estimateDeadStonesFromOwnership, toggleDeadStoneChain } from '../utils/scoring';
+import { summarizePointsLost } from '../utils/analysisSummary';
+import { getKaTrainEvalColors } from '../utils/katrainTheme';
+import { getEngineModelLabel } from '../utils/engineLabel';
+import { getEngineStatusSummary } from '../utils/engineStatusSummary';
+import { normalizeBoardSize } from '../utils/boardSize';
+import {
+  PHOTO_BOARD_IMAGE_ACCEPT,
+  PHOTO_BOARD_UNSUPPORTED_IMAGE_MESSAGE,
+  getPhotoBoardClipboardImageFile,
+  isPhotoBoardImageFile,
+  isUnsupportedPhotoBoardImageFile,
+} from '../utils/photoBoard';
+import { isEditableKeyboardTarget, shouldIgnoreGlobalPasteTarget } from '../utils/keyboardTarget';
+import { getMoveInsight } from '../utils/moveInsight';
+import {
+  createUploadedModelUrl,
+  isKataGoModelWeightsFile,
+  MODEL_UPLOAD_ACCEPT,
+  restorePersistedUploadedModelUrl,
+  savePersistedUploadedModel,
+  validateModelUploadFile,
+} from '../utils/modelUpload';
+import { cancelAnimationFrameSafe, getAnimationNow, requestAnimationFrameSafe, type AnimationFrameHandle } from '../utils/animationFrame';
+import { getAppLocaleHtmlLang } from '../utils/locales';
+import i18n from '../i18n';
+
+// Layout components
+import { MenuDrawer } from './layout/MenuDrawer';
+import { TopControlBar } from './layout/TopControlBar';
+import { BottomControlBar } from './layout/BottomControlBar';
+import { RightPanel } from './layout/RightPanel';
+import { StatusBar, type AutoSaveStatus } from './layout/StatusBar';
+import { MobileTabBar, type MobileTab } from './layout/MobileTabBar';
+import { NotificationToast } from './layout/NotificationToast';
+import { LibraryPanel } from './LibraryPanel';
+import { MobileHome } from './MobileHome';
+import { DesktopDashboard } from './dashboard/DesktopDashboard';
+import { AutoSaveRecoveryModal } from './AutoSaveRecoveryModal';
+import { AboutDialog } from './AboutDialog';
+import type { CommandPaletteCommand } from './CommandPaletteModal';
+import { getDirectGameImportText, type PasteSgfSubmitResult } from '../utils/pasteSgfInput';
+import {
+  type UiMode,
+  type UiState,
+  type AnalysisControlsState,
+  GHOST_ALPHA,
+  loadUiState,
+  saveUiState,
+} from './layout/types';
+import { PanelEdgeToggle } from './layout/ui';
+import { formatMoveLabel, playerToShort, rgba } from './layout/ui-utils';
+import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
+import { useShortcutLabels } from '../hooks/useShortcutLabels';
+import { useGamepadNavigation } from '../hooks/useGamepadNavigation';
+import { useTournamentWatcher } from '../hooks/useTournamentWatcher';
+import { useTournamentStore } from '../store/tournamentStore';
+import { formatKyuRank, type LadderState } from '../utils/tournament';
+import { currentGauntletOpponentKyu, type GauntletState } from '../utils/gauntlet';
+import { UnsavedChangesModal, type UnsavedChangesChoice } from './UnsavedChangesModal';
+import { getBranchInfo, getCurrentLineMoveCount, getCurrentLineMoveNumber } from '../utils/branchNavigation';
+import { ResignConfirmModal } from './ResignConfirmModal';
+import { AnalysisCacheClearConfirmModal } from './AnalysisCacheClearConfirmModal';
+import { getResignResult } from '../utils/resign';
+import { DESKTOP_LAYOUT_MEDIA, isDesktopLayoutSize, isDesktopLayoutViewport, isMobileLayoutViewport } from '../utils/responsiveLayout';
+import { readLocalStorage, writeLocalStorage } from '../utils/storage';
+import { getMediaQueryList, subscribeMediaQueryList } from '../utils/mediaQuery';
+import { PREFERS_DARK_MEDIA_QUERY, getResolvedUiTheme } from '../utils/uiThemes';
+import { copyTextToClipboard, readClipboardText } from '../utils/clipboard';
+import { FIRST_RUN_LIBRARY_MIN_WIDTH, getInitialLibraryOpen, LIBRARY_OPEN_STORAGE_KEY } from '../utils/layoutPreferences';
+import { saveSettingsActiveTab } from '../utils/settingsTabs';
+import { nextPolicyHeatmapMetric } from '../utils/topMoveMetric';
+import { EDIT_TOOL_SHORTCUT_DEFINITIONS, eventMatchesShortcut } from '../utils/shortcuts';
+import { dispatchMoveTreeCommand, type MoveTreeCommand } from '../utils/moveTreeCommands';
+import { ANALYSIS_VISIT_PRESETS, formatVisitCount, visitPresetDescription, visitPresetLabel } from '../utils/visitPresets';
+import { getDroppedSgfOrOgsText, getFirstDraggedFile, hasDraggedFiles, hasPotentialGameImportDrag } from '../utils/dragImport';
+import { BOARD_THEME_OPTIONS } from '../utils/boardThemes';
+import { appendRestoredAnalysisSummary } from '../utils/importSummary';
+import { getResizeObserverConstructor } from '../utils/resizeObserver';
+import { useTranslation } from 'react-i18next';
+import { resetSoundFailureReport, setSoundInitErrorHandler } from '../utils/sound';
+
+const SettingsModal = lazy(() => import('./SettingsModal').then((module) => ({ default: module.SettingsModal })));
+const GameAnalysisModal = lazy(() => import('./GameAnalysisModal').then((module) => ({ default: module.GameAnalysisModal })));
+const GameReportModal = lazy(() => import('./GameReportModal').then((module) => ({ default: module.GameReportModal })));
+const CommandPaletteModal = lazy(() => import('./CommandPaletteModal').then((module) => ({ default: module.CommandPaletteModal })));
+const KeyboardHelpModal = lazy(() => import('./KeyboardHelpModal').then((module) => ({ default: module.KeyboardHelpModal })));
+const NewGameModal = lazy(() => import('./NewGameModal').then((module) => ({ default: module.NewGameModal })));
+const PhotoBoardModal = lazy(() => import('./PhotoBoardModal').then((module) => ({ default: module.PhotoBoardModal })));
+const PasteSgfModal = lazy(() => import('./PasteSgfModal').then((module) => ({ default: module.PasteSgfModal })));
+const SaveToLibraryDialog = lazy(() => import('./SaveToLibraryDialog').then((module) => ({ default: module.SaveToLibraryDialog })));
+const ScoreQuizModal = lazy(() => import('./ScoreQuizModal').then((module) => ({ default: module.ScoreQuizModal })));
+const TournamentModal = lazy(() => import('./TournamentModal').then((module) => ({ default: module.TournamentModal })));
+const ProGamesModal = lazy(() => import('./ProGamesModal').then((module) => ({ default: module.ProGamesModal })));
+const LessonsModal = lazy(() => import('./LessonsModal').then((module) => ({ default: module.LessonsModal })));
+const GuessMoveModal = lazy(() => import('./GuessMoveModal').then((module) => ({ default: module.GuessMoveModal })));
+const ProblemModal = lazy(() => import('./ProblemModal').then((module) => ({ default: module.ProblemModal })));
+const VideoBoardModal = lazy(() => import('./VideoBoardModal').then((module) => ({ default: module.VideoBoardModal })));
+const KifuPrintModal = lazy(() => import('./KifuPrintModal').then((module) => ({ default: module.KifuPrintModal })));
+
+const MOBILE_HOME_DISMISSED_KEY = 'web-katrain:mobile_home_dismissed:v1';
+const mainFileInputAccept = ['.sgf', PHOTO_BOARD_IMAGE_ACCEPT, MODEL_UPLOAD_ACCEPT].join(',');
+const LAYOUT_SHORTCUT_IDS = [
+  'toggle-library',
+  'toggle-sidebar',
+  'toggle-scoring',
+  'toggle-edit-mode',
+  'toggle-top-bar',
+  'toggle-bottom-bar',
+  'toggle-focus-mode',
+] as const;
+type LoadedExternalFile = { name: string; kind: 'file' | 'ogs' | 'pasted' };
+type SaveToLibraryDialogState = {
+  sgf: string;
+  initialName: string;
+  initialFolderId: string | null;
+  folderOptions: LibraryFolderOption[];
+};
+
+type LayoutShortcutId = (typeof LAYOUT_SHORTCUT_IDS)[number];
+
+function computePointsLost(args: { currentNode: GameNode }): number | null {
+  const node = args.currentNode;
+  const move = node.move;
+  const parent = node.parent;
+  if (!move || !parent) return null;
+
+  const parentScore = parent.analysis?.rootScoreLead;
+  const childScore = node.analysis?.rootScoreLead;
+  if (typeof parentScore === 'number' && typeof childScore === 'number') {
+    const sign = move.player === 'black' ? 1 : -1;
+    return sign * (parentScore - childScore);
+  }
+
+  const candidate = parent.analysis?.moves.find((m) => m.x === move.x && m.y === move.y);
+  return candidate?.pointsLost ?? null;
+}
+
+export const Layout: React.FC = () => {
+  const { t } = useTranslation();
+  const {
+    startNewGame,
+    passTurn,
+    resign,
+    playMove,
+    makeAiMove,
+    isAiPlaying,
+    aiColor,
+    navigateBack,
+    navigateForward,
+    navigateToMove,
+    pinnedVariations,
+    pinCurrentVariation,
+    recallVariation,
+    clearPinnedVariations,
+    navigateStart,
+    navigateEnd,
+    switchBranch,
+    switchToBranchIndex,
+    undoToBranchPoint,
+    undoToMainBranch,
+    makeCurrentNodeMainBranch,
+    findMistake,
+    loadGame,
+    applySetupStones,
+    analyzeExtra,
+    resetCurrentAnalysis,
+    clearAnalysisCache,
+    analysisCacheSize,
+    toggleAnalysisMode,
+    isAnalysisMode,
+    isContinuousAnalysis,
+    toggleContinuousAnalysis,
+    toggleTeachMode,
+    isTeachMode,
+    regionOfInterest,
+    isSelectingRegionOfInterest,
+    startSelectRegionOfInterest,
+    setRegionOfInterest,
+    isInsertMode,
+    isEditMode,
+    toggleInsertMode,
+    toggleEditMode,
+    setEditTool,
+    isSelfplayToEnd,
+    selfplayToEnd,
+    notification,
+    clearNotification,
+    analysisData,
+    board,
+    currentNode,
+    activeBranchChildIds,
+    treeVersion,
+    runAnalysis,
+    settings,
+    updateSettings,
+    setRootProperty,
+    rootNode,
+    currentPlayer,
+    capturedBlack,
+    capturedWhite,
+    komi,
+    engineStatus,
+    engineError,
+    engineBackend,
+    engineModelName,
+    isGameAnalysisRunning,
+    gameAnalysisType,
+    gameAnalysisDone,
+    gameAnalysisTotal,
+    startQuickGameAnalysis,
+    startFastGameAnalysis,
+    stopGameAnalysis,
+    rotateBoard,
+  } = useGameStore(
+    (state) => ({
+      resetGame: state.resetGame,
+      startNewGame: state.startNewGame,
+      passTurn: state.passTurn,
+      resign: state.resign,
+      playMove: state.playMove,
+      makeAiMove: state.makeAiMove,
+      isAiPlaying: state.isAiPlaying,
+      aiColor: state.aiColor,
+      navigateBack: state.navigateBack,
+      navigateForward: state.navigateForward,
+      navigateToMove: state.navigateToMove,
+      pinnedVariations: state.pinnedVariations,
+      pinCurrentVariation: state.pinCurrentVariation,
+      recallVariation: state.recallVariation,
+      clearPinnedVariations: state.clearPinnedVariations,
+      navigateStart: state.navigateStart,
+      navigateEnd: state.navigateEnd,
+      switchBranch: state.switchBranch,
+      switchToBranchIndex: state.switchToBranchIndex,
+      undoToBranchPoint: state.undoToBranchPoint,
+      undoToMainBranch: state.undoToMainBranch,
+      makeCurrentNodeMainBranch: state.makeCurrentNodeMainBranch,
+      findMistake: state.findMistake,
+      loadGame: state.loadGame,
+      applySetupStones: state.applySetupStones,
+      analyzeExtra: state.analyzeExtra,
+      resetCurrentAnalysis: state.resetCurrentAnalysis,
+      clearAnalysisCache: state.clearAnalysisCache,
+      analysisCacheSize: state.analysisCacheSize,
+      toggleAnalysisMode: state.toggleAnalysisMode,
+      isAnalysisMode: state.isAnalysisMode,
+      isContinuousAnalysis: state.isContinuousAnalysis,
+      toggleContinuousAnalysis: state.toggleContinuousAnalysis,
+      toggleTeachMode: state.toggleTeachMode,
+      isTeachMode: state.isTeachMode,
+      regionOfInterest: state.regionOfInterest,
+      isSelectingRegionOfInterest: state.isSelectingRegionOfInterest,
+      startSelectRegionOfInterest: state.startSelectRegionOfInterest,
+      setRegionOfInterest: state.setRegionOfInterest,
+      isInsertMode: state.isInsertMode,
+      isEditMode: state.isEditMode,
+      toggleInsertMode: state.toggleInsertMode,
+      toggleEditMode: state.toggleEditMode,
+      setEditTool: state.setEditTool,
+      isSelfplayToEnd: state.isSelfplayToEnd,
+      selfplayToEnd: state.selfplayToEnd,
+      notification: state.notification,
+      clearNotification: state.clearNotification,
+      analysisData: state.analysisData,
+      board: state.board,
+      currentNode: state.currentNode,
+      activeBranchChildIds: state.activeBranchChildIds,
+      treeVersion: state.treeVersion,
+      runAnalysis: state.runAnalysis,
+      settings: state.settings,
+      updateSettings: state.updateSettings,
+      setRootProperty: state.setRootProperty,
+      rootNode: state.rootNode,
+      currentPlayer: state.currentPlayer,
+      capturedBlack: state.capturedBlack,
+      capturedWhite: state.capturedWhite,
+      komi: state.komi,
+      engineStatus: state.engineStatus,
+      engineError: state.engineError,
+      engineBackend: state.engineBackend,
+      engineModelName: state.engineModelName,
+      isGameAnalysisRunning: state.isGameAnalysisRunning,
+      gameAnalysisType: state.gameAnalysisType,
+      gameAnalysisDone: state.gameAnalysisDone,
+      gameAnalysisTotal: state.gameAnalysisTotal,
+      startQuickGameAnalysis: state.startQuickGameAnalysis,
+      startFastGameAnalysis: state.startFastGameAnalysis,
+      stopGameAnalysis: state.stopGameAnalysis,
+      rotateBoard: state.rotateBoard,
+    }),
+    shallow
+  );
+
+  const boardSize = normalizeBoardSize(board.length, DEFAULT_BOARD_SIZE);
+  const handicap = useMemo(() => {
+    const raw = rootNode.properties?.HA?.[0];
+    const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+    if (Number.isFinite(parsed)) return Math.max(0, parsed);
+    const abCount = rootNode.properties?.AB?.length ?? 0;
+    return abCount > 0 ? abCount : 0;
+  }, [rootNode.properties]);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const boardShellRef = useRef<HTMLDivElement>(null);
+  const analysisCommandBarRef = useRef<HTMLDivElement>(null);
+  const [hoveredMove, setHoveredMove] = useState<CandidateMove | null>(null);
+  const [reportHoverMove, setReportHoverMove] = useState<CandidateMove | null>(null);
+  const [pvAnim, setPvAnim] = useState<{ key: string; startMs: number } | null>(null);
+  const [pvAnimNowMs, setPvAnimNowMs] = useState(0);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isAboutOpen, setIsAboutOpen] = useState(false);
+  const [isGameAnalysisOpen, setIsGameAnalysisOpen] = useState(false);
+  const [isGameReportOpen, setIsGameReportOpen] = useState(false);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [isKeyboardHelpOpen, setIsKeyboardHelpOpen] = useState(false);
+  const [isScoreQuizOpen, setIsScoreQuizOpen] = useState(false);
+  const [isTournamentOpen, setIsTournamentOpen] = useState(false);
+  const [isProGamesOpen, setIsProGamesOpen] = useState(false);
+  const [isLessonsOpen, setIsLessonsOpen] = useState(false);
+  const [isGuessMoveOpen, setIsGuessMoveOpen] = useState(false);
+  const [isProblemOpen, setIsProblemOpen] = useState(false);
+  const [isVideoBoardOpen, setIsVideoBoardOpen] = useState(false);
+  const [isKifuPrintOpen, setIsKifuPrintOpen] = useState(false);
+  const [noteFocusRequest, setNoteFocusRequest] = useState(0);
+  const [isNewGameOpen, setIsNewGameOpen] = useState(false);
+  const [isPhotoBoardOpen, setIsPhotoBoardOpen] = useState(false);
+  const [photoBoardInitialFile, setPhotoBoardInitialFile] = useState<File | null>(null);
+  const [isPasteSgfOpen, setIsPasteSgfOpen] = useState(false);
+  const [saveToLibraryDialog, setSaveToLibraryDialog] = useState<SaveToLibraryDialogState | null>(null);
+  const [isUnsavedChangesOpen, setIsUnsavedChangesOpen] = useState(false);
+  const [pendingResignPlayer, setPendingResignPlayer] = useState<Player | null>(null);
+  const [isClearAnalysisCacheConfirmOpen, setIsClearAnalysisCacheConfirmOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [rightPanelOpen, setRightPanelOpen] = useState(false);
+  const [analysisMenuOpen, setAnalysisMenuOpen] = useState(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
+  const [mobileTab, setMobileTab] = useState<MobileTab>('board');
+  const [lastRightTab, setLastRightTab] = useState<MobileTab>('tree');
+  const [uiState, setUiState] = useState<UiState>(() => loadUiState());
+  const [libraryOpen, setLibraryOpen] = useState(getInitialLibraryOpen);
+  const [showSidebar, setShowSidebar] = useState(() => {
+    return readLocalStorage('web-katrain:sidebar_open:v1') !== 'false';
+  });
+  const [topBarOpen, setTopBarOpen] = useState(() => {
+    return readLocalStorage('web-katrain:top_bar_open:v1') !== 'false';
+  });
+  const [bottomBarOpen, setBottomBarOpen] = useState(() => {
+    return readLocalStorage('web-katrain:bottom_bar_open:v1') !== 'false';
+  });
+  const layoutShortcutLabels = useShortcutLabels(LAYOUT_SHORTCUT_IDS);
+  const withLayoutShortcut = (label: string, id: LayoutShortcutId) => `${label} (${layoutShortcutLabels[id]})`;
+  const [mobileHomeOpen, setMobileHomeOpen] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return isMobileLayoutViewport() && readLocalStorage(MOBILE_HOME_DISMISSED_KEY) !== 'true';
+  });
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.dataset.uiTheme = getResolvedUiTheme(settings.uiTheme);
+    document.documentElement.dataset.uiDensity = settings.uiDensity;
+    document.documentElement.dataset.locale = settings.appLocale;
+    document.documentElement.lang = getAppLocaleHtmlLang(settings.appLocale);
+    if (settings.uiTheme !== 'system') return;
+    const mediaQueryList = getMediaQueryList(PREFERS_DARK_MEDIA_QUERY);
+    if (!mediaQueryList) return;
+    return subscribeMediaQueryList(mediaQueryList, () => {
+      document.documentElement.dataset.uiTheme = getResolvedUiTheme('system');
+    });
+  }, [settings.appLocale, settings.uiDensity, settings.uiTheme]);
+
+  useEffect(() => {
+    void i18n.changeLanguage(settings.appLocale);
+  }, [settings.appLocale]);
+
+  const [isDesktop, setIsDesktop] = useState(() => {
+    return isDesktopLayoutViewport();
+  });
+  const [leftPanelWidth, setLeftPanelWidth] = useState(() => {
+    const raw = readLocalStorage('web-katrain:left_panel_width:v1');
+    const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+    return Number.isFinite(parsed) ? parsed : 300;
+  });
+  const [rightPanelWidth, setRightPanelWidth] = useState(() => {
+    const raw = readLocalStorage('web-katrain:right_panel_width:v1');
+    const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+    return Number.isFinite(parsed) ? parsed : 360;
+  });
+  const [isResizingLeft, setIsResizingLeft] = useState(false);
+  const [isResizingRight, setIsResizingRight] = useState(false);
+  const [libraryVersion, setLibraryVersion] = useState(0);
+  const [recentLibraryItems, setRecentLibraryItems] = useState<LibraryFile[]>([]);
+  const [loadedLibraryFileId, setLoadedLibraryFileId] = useState<string | null>(null);
+  const [loadedLibraryFileName, setLoadedLibraryFileName] = useState<string | null>(null);
+  const [loadedExternalFile, setLoadedExternalFile] = useState<LoadedExternalFile | null>(null);
+  const [externalLibraryFileUpdate, setExternalLibraryFileUpdate] = useState<{
+    id: string;
+    sgf: string;
+    updatedAt: number;
+  } | null>(null);
+  const [externalLibraryItemRename, setExternalLibraryItemRename] = useState<{
+    id: string;
+    name: string;
+    updatedAt: number;
+  } | null>(null);
+  const [externalLibraryItemCreate, setExternalLibraryItemCreate] = useState<{
+    item: LibraryFile;
+    updatedAt: number;
+  } | null>(null);
+  const [isFileDragActive, setIsFileDragActive] = useState(false);
+  const [scoringMode, setScoringMode] = useState(false);
+  const [manualDeadStones, setManualDeadStones] = useState<Set<string>>(() => new Set());
+  const [manualScoreMode, setManualScoreMode] = useState<'manual' | 'estimate'>('manual');
+  const fileDragCounter = useRef(0);
+  const fileDragResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cleanGameSgfRef = useRef<string | null>(null);
+  const unsavedChangesResolveRef = useRef<((choice: UnsavedChangesChoice) => void) | null>(null);
+  const autoSaveRecoveryCheckedRef = useRef(false);
+  const autoSaveTooLargeToastShownRef = useRef(false);
+  const uploadedModelRestorePromiseRef = useRef<ReturnType<typeof restorePersistedUploadedModelUrl> | null>(null);
+  const uploadedModelRestoreHandledRef = useRef(false);
+  const [autoSaveRecovery, setAutoSaveRecovery] = useState<AutoSavedGame | null>(null);
+  const [autoSaveRecoveryChecked, setAutoSaveRecoveryChecked] = useState(false);
+  const [autoSaveStatus, setAutoSaveStatus] = useState<AutoSaveStatus | null>(null);
+  const [viewportWidth, setViewportWidth] = useState(() => {
+    if (typeof window === 'undefined') return 1200;
+    return window.innerWidth;
+  });
+
+  const mode = uiState.mode;
+  const boardUiMode = reportHoverMove ? 'analyze' : mode;
+  const shapeCoachEnabled = uiState.shapeCoachEnabled;
+  const modeControls = uiState.analysisControls[mode];
+  const modePanels = uiState.panels[mode];
+  const lastAppliedModeControlsRef = useRef<UiMode | null>(null);
+  const lockAiDetails = mode === 'play' && settings.trainerLockAi;
+  void treeVersion;
+
+  const sgfExportOptions = useMemo<KaTrainSgfExportOptions>(() => {
+    const saveCommentsPlayer =
+      settings.trainerEvalShowAi
+        ? { black: true, white: true }
+        : {
+          black: !(isAiPlaying && aiColor === 'black'),
+          white: !(isAiPlaying && aiColor === 'white'),
+        };
+    return {
+      trainer: {
+        evalThresholds: settings.trainerEvalThresholds,
+        saveFeedback: settings.trainerSaveFeedback,
+        saveCommentsPlayer,
+        saveAnalysis: settings.trainerSaveAnalysis,
+        saveMarks: settings.trainerSaveMarks,
+      },
+    };
+  }, [
+    aiColor,
+    isAiPlaying,
+    settings.trainerEvalShowAi,
+    settings.trainerEvalThresholds,
+    settings.trainerSaveAnalysis,
+    settings.trainerSaveFeedback,
+    settings.trainerSaveMarks,
+  ]);
+
+  const endResult = (() => {
+    const nodeEnd = currentNode.endState;
+    if (nodeEnd && nodeEnd.includes('+')) return nodeEnd;
+    const rootEnd = rootNode.properties?.RE?.[0];
+    if (rootEnd && rootEnd.includes('+')) return rootEnd;
+    const pass = (n: GameNode | null | undefined) => !!n?.move && (n.move.x < 0 || n.move.y < 0);
+    if (pass(currentNode) && pass(currentNode.parent)) {
+      if (settings.gameRules === 'japanese') {
+        const currentOwnership =
+          currentNode.analysis && (currentNode.analysis.ownershipMode ?? 'root') !== 'none'
+            ? currentNode.analysis.territory
+            : null;
+        const previousOwnership =
+          currentNode.parent?.analysis && (currentNode.parent.analysis.ownershipMode ?? 'root') !== 'none'
+            ? currentNode.parent.analysis.territory
+            : null;
+        if (currentOwnership && previousOwnership) {
+          const manual = computeJapaneseManualScoreFromOwnership({
+            board,
+            komi,
+            capturedBlack,
+            capturedWhite,
+            currentOwnership,
+            previousOwnership,
+          });
+          if (manual) return manual;
+        }
+      }
+
+      const scoreLead = currentNode.analysis?.rootScoreLead;
+      if (Number.isFinite(scoreLead)) {
+        return `${formatResultScoreLead(roundToHalf(scoreLead as number))}?`;
+      }
+      return t('common.gameEnded');
+    }
+    return null;
+  })();
+
+  useEffect(() => {
+    setManualDeadStones(new Set());
+    setManualScoreMode('manual');
+  }, [boardSize, currentNode.id]);
+
+  const manualScoreEstimate = useMemo(
+    () =>
+      computeManualScoreEstimate({
+        board,
+        komi,
+        capturedBlack,
+        capturedWhite,
+        deadStones: manualDeadStones,
+      }),
+    [board, capturedBlack, capturedWhite, komi, manualDeadStones]
+  );
+  const manualScoreOwnership = useMemo(() => {
+    if (!currentNode.analysis || (currentNode.analysis.ownershipMode ?? 'root') === 'none') return null;
+    const ownership = currentNode.analysis.territory;
+    if (ownership.length !== board.length) return null;
+    const width = board[0]?.length ?? 0;
+    if (!ownership.every((row) => row.length === width)) return null;
+    return ownership;
+  }, [board, currentNode.analysis]);
+  const canEstimateFromBoardShape = useMemo(
+    () => board.some((row) => row.some((stone) => stone !== null)),
+    [board]
+  );
+  const scoreEstimateSource = manualScoreOwnership
+    ? 'ownership'
+    : canEstimateFromBoardShape
+      ? 'playout'
+      : null;
+
+  const rootProps = rootNode.properties ?? {};
+  const getRootProp = (key: string) => rootProps[key]?.[0] ?? '';
+  const defaultGameInfo: GameInfoValues = {
+    blackName: getRootProp('PB'),
+    whiteName: getRootProp('PW'),
+    blackRank: getRootProp('BR'),
+    whiteRank: getRootProp('WR'),
+    event: getRootProp('EV'),
+    date: formatSgfDate(),
+    place: getRootProp('PC'),
+    gameName: getRootProp('GN'),
+  };
+
+  const defaultAiConfig: AiConfigValues = {
+    opponent: isAiPlaying && aiColor ? aiColor : 'none',
+    aiStrategy: settings.aiStrategy,
+    aiRankKyu: settings.aiRankKyu,
+    aiScoreLossStrength: settings.aiScoreLossStrength,
+    aiPolicyOpeningMoves: settings.aiPolicyOpeningMoves,
+    aiWeightedPickOverride: settings.aiWeightedPickOverride,
+    aiWeightedWeakenFac: settings.aiWeightedWeakenFac,
+    aiWeightedLowerBound: settings.aiWeightedLowerBound,
+    aiPickPickOverride: settings.aiPickPickOverride,
+    aiPickPickN: settings.aiPickPickN,
+    aiPickPickFrac: settings.aiPickPickFrac,
+    aiLocalPickOverride: settings.aiLocalPickOverride,
+    aiLocalStddev: settings.aiLocalStddev,
+    aiLocalPickN: settings.aiLocalPickN,
+    aiLocalPickFrac: settings.aiLocalPickFrac,
+    aiLocalEndgame: settings.aiLocalEndgame,
+    aiTenukiPickOverride: settings.aiTenukiPickOverride,
+    aiTenukiStddev: settings.aiTenukiStddev,
+    aiTenukiPickN: settings.aiTenukiPickN,
+    aiTenukiPickFrac: settings.aiTenukiPickFrac,
+    aiTenukiEndgame: settings.aiTenukiEndgame,
+    aiInfluencePickOverride: settings.aiInfluencePickOverride,
+    aiInfluencePickN: settings.aiInfluencePickN,
+    aiInfluencePickFrac: settings.aiInfluencePickFrac,
+    aiInfluenceThreshold: settings.aiInfluenceThreshold,
+    aiInfluenceLineWeight: settings.aiInfluenceLineWeight,
+    aiInfluenceEndgame: settings.aiInfluenceEndgame,
+    aiTerritoryPickOverride: settings.aiTerritoryPickOverride,
+    aiTerritoryPickN: settings.aiTerritoryPickN,
+    aiTerritoryPickFrac: settings.aiTerritoryPickFrac,
+    aiTerritoryThreshold: settings.aiTerritoryThreshold,
+    aiTerritoryLineWeight: settings.aiTerritoryLineWeight,
+    aiTerritoryEndgame: settings.aiTerritoryEndgame,
+    aiJigoTargetScore: settings.aiJigoTargetScore,
+    aiOwnershipMaxPointsLost: settings.aiOwnershipMaxPointsLost,
+    aiOwnershipSettledWeight: settings.aiOwnershipSettledWeight,
+    aiOwnershipOpponentFac: settings.aiOwnershipOpponentFac,
+    aiOwnershipMinVisits: settings.aiOwnershipMinVisits,
+    aiOwnershipAttachPenalty: settings.aiOwnershipAttachPenalty,
+    aiOwnershipTenukiPenalty: settings.aiOwnershipTenukiPenalty,
+  };
+  const defaultTimerConfig: TimerConfigValues = {
+    mode: settings.timerMainTimeMinutes > 0 || settings.timerByoPeriods > 0 ? 'byo-yomi' : 'none',
+    mainTimeMinutes: settings.timerMainTimeMinutes,
+    byoLengthSeconds: settings.timerByoLengthSeconds,
+    byoPeriods: settings.timerByoPeriods,
+  };
+
+  // Toast helper
+  const toast = useCallback((message: string, type: 'info' | 'error' | 'success' = 'info', copyText?: string) => {
+    const notification = { message, type, ...(copyText ? { copyText } : {}) };
+    useGameStore.setState({ notification });
+    window.setTimeout(() => {
+      useGameStore.setState((state) => (state.notification === notification ? { notification: null } : {}));
+    }, 2500);
+  }, []);
+
+  useEffect(() => {
+    setSoundInitErrorHandler((error) => {
+      updateSettings({ soundEnabled: false });
+      const soundDetails = [
+        `Sound error: ${error.message}`,
+        `Backend: ${error.backend}`,
+        `Platform: ${error.platform}`,
+      ].join('\n');
+
+      toast('Sound disabled because browser audio is unavailable.', 'error', soundDetails);
+    });
+
+    return () => setSoundInitErrorHandler(null);
+  }, [toast, updateSettings]);
+
+  useEffect(() => {
+    if (settings.soundEnabled) resetSoundFailureReport();
+  }, [settings.soundEnabled]);
+
+  const toggleScoringMode = useCallback(() => {
+    if (!scoringMode && (isEditMode || isInsertMode || isSelectingRegionOfInterest)) {
+      toast('Finish editing before scoring.', 'error');
+      return;
+    }
+    setScoringMode((prev) => !prev);
+  }, [isEditMode, isInsertMode, isSelectingRegionOfInterest, scoringMode, toast]);
+
+  // On-demand "AI 行棋" / "下最佳手" buttons: play one engine move for the
+  // side to move, even when not in a game vs AI or when it's the human's turn.
+  const requestAiMove = useCallback(() => makeAiMove({ force: true }), [makeAiMove]);
+
+  const clearManualDeadStones = useCallback(() => {
+    setManualDeadStones(new Set());
+    setManualScoreMode('manual');
+  }, []);
+
+  const autoEstimateDeadStones = useCallback(() => {
+    if (!manualScoreOwnership && !canEstimateFromBoardShape) {
+      toast('Score a position with stones before auto-estimating dead stones.', 'info');
+      return;
+    }
+
+    const nextDeadStones = manualScoreOwnership
+      ? estimateDeadStonesFromOwnership(board, manualScoreOwnership)
+      : estimateDeadStonesByPlayout(board, { currentPlayer });
+    setManualDeadStones(nextDeadStones);
+    setManualScoreMode('estimate');
+    const sourceLabel = manualScoreOwnership ? t('common.ownershipSource') : t('common.localPlayoutsSource');
+    toast(
+      nextDeadStones.size > 0
+        ? t('common.autoMarkedDeadStones', { source: sourceLabel, count: nextDeadStones.size })
+        : t('common.noDeadStonesFound', { source: sourceLabel }),
+      'info'
+    );
+  }, [board, canEstimateFromBoardShape, currentPlayer, manualScoreOwnership, toast]);
+
+  const toggleManualDeadStone = useCallback((x: number, y: number) => {
+    setManualScoreMode('manual');
+    setManualDeadStones((prev) => toggleDeadStoneChain(board, prev, x, y));
+  }, [board]);
+
+  useEffect(() => {
+    if (!scoringMode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isEditableKeyboardTarget(event.target)) return;
+      if (event.key === 'Escape') setScoringMode(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [scoringMode]);
+
+  const toggleFocusMode = useCallback(() => setFocusMode((prev) => !prev), []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isEditableKeyboardTarget(event.target)) return;
+      if (eventMatchesShortcut(event, 'toggle-focus-mode')) {
+        event.preventDefault();
+        toggleFocusMode();
+        return;
+      }
+      if (focusMode && event.key === 'Escape') {
+        event.preventDefault();
+        setFocusMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [focusMode, toggleFocusMode]);
+
+  useEffect(() => {
+    if (scoringMode && (isEditMode || isInsertMode || isSelectingRegionOfInterest)) {
+      setScoringMode(false);
+    }
+  }, [isEditMode, isInsertMode, isSelectingRegionOfInterest, scoringMode]);
+
+  const generateCurrentSgf = useCallback(
+    () => generateSgfFromTree(useGameStore.getState().rootNode, sgfExportOptions),
+    [sgfExportOptions]
+  );
+
+  const markCurrentGameClean = useCallback((sgf?: string) => {
+    cleanGameSgfRef.current = sgf ?? generateCurrentSgf();
+  }, [generateCurrentSgf]);
+
+  const markCurrentGameCleanAndClearAutoSave = useCallback((sgf?: string) => {
+    markCurrentGameClean(sgf);
+    clearAutoSavedGame();
+    setAutoSaveStatus(null);
+  }, [markCurrentGameClean]);
+
+  const setLoadedLibraryFile = useCallback((id: string | null, name?: string | null) => {
+    setLoadedLibraryFileId(id);
+    setLoadedLibraryFileName(id ? (name?.trim() || t('common.libraryGame')) : null);
+    setLoadedExternalFile(null);
+  }, []);
+
+  const saveLoadedLibraryFile = useCallback(async (sgf: string): Promise<boolean> => {
+    if (!loadedLibraryFileId) return false;
+    try {
+      const items = await loadLibrary();
+      const loadedItem = items.find((item) => item.id === loadedLibraryFileId);
+      if (!loadedItem || loadedItem.type !== 'file') {
+        setLoadedLibraryFile(null);
+        toast('Loaded library file was not found. Downloading SGF instead.', 'info');
+        return false;
+      }
+      const updatedAt = Date.now();
+      await saveLibrary(updateLibraryFileSgf(items, loadedLibraryFileId, sgf, updatedAt));
+      setExternalLibraryFileUpdate({ id: loadedLibraryFileId, sgf, updatedAt });
+      setLibraryVersion((prev) => prev + 1);
+      markCurrentGameCleanAndClearAutoSave(sgf);
+      toast(`Updated "${loadedItem.name}" in Library.`, 'success');
+      return true;
+    } catch {
+      toast('Failed to update loaded library file. Downloading SGF instead.', 'error');
+      return false;
+    }
+  }, [loadedLibraryFileId, markCurrentGameCleanAndClearAutoSave, setLoadedLibraryFile, toast]);
+
+  const renameLoadedLibraryFile = useCallback(async (name: string) => {
+    const nextName = name.trim();
+    if (!loadedLibraryFileId || !nextName || nextName === loadedLibraryFileName) return;
+    try {
+      const items = await loadLibrary();
+      const loadedItem = items.find((item) => item.id === loadedLibraryFileId);
+      if (!loadedItem || loadedItem.type !== 'file') {
+        setLoadedLibraryFile(null);
+        toast('Loaded library file was not found.', 'error');
+        return;
+      }
+      const updatedAt = Date.now();
+      const uniqueName = getUniqueLibraryItemName(nextName, items, loadedItem.parentId ?? null, loadedLibraryFileId);
+      await saveLibrary(updateLibraryItem(items, loadedLibraryFileId, { name: uniqueName }, updatedAt));
+      setLoadedLibraryFile(loadedLibraryFileId, uniqueName);
+      setExternalLibraryItemRename({ id: loadedLibraryFileId, name: uniqueName, updatedAt });
+      setLibraryVersion((prev) => prev + 1);
+      toast(`Renamed "${loadedItem.name}" to "${uniqueName}".`, 'success');
+    } catch {
+      toast('Failed to rename loaded library file.', 'error');
+    }
+  }, [loadedLibraryFileId, loadedLibraryFileName, setLoadedLibraryFile, toast]);
+
+  useLayoutEffect(() => {
+    if (cleanGameSgfRef.current === null) markCurrentGameClean();
+  }, [markCurrentGameClean]);
+
+  const hasUnsavedChanges = useCallback(() => {
+    if (cleanGameSgfRef.current === null) return false;
+    try {
+      return generateCurrentSgf() !== cleanGameSgfRef.current;
+    } catch {
+      return false;
+    }
+  }, [generateCurrentSgf]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!hasUnsavedChanges()) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedChanges]);
+
+  // Holds the latest text/file open handlers (defined later in the component) so
+  // the early startup effect can route shared content without a TDZ on those
+  // callbacks. Refreshed every render below.
+  const pwaOpenHandlersRef = useRef<{
+    openText: (text: string) => unknown;
+    openFile: (file: File) => unknown;
+  } | null>(null);
+
+  const sharedLinkCheckedRef = useRef(false);
+  useEffect(() => {
+    if (sharedLinkCheckedRef.current) return;
+    sharedLinkCheckedRef.current = true;
+    if (typeof window === 'undefined') return;
+
+    // The shared/opened content is the intended state, so skip the recovery
+    // prompt (auto-save itself stays active for subsequent edits).
+    const suppressRecoveryPrompt = () => {
+      autoSaveRecoveryCheckedRef.current = true;
+      setAutoSaveRecoveryChecked(true);
+    };
+
+    // 1) Share link — full SGF compressed into the URL fragment (#sgf=...).
+    const sharedSgf = decodeSgfFromFragment(window.location.hash);
+    if (sharedSgf) {
+      try {
+        const parsed = parseSgf(sharedSgf);
+        loadGame(parsed);
+        setLoadedLibraryFile(null);
+        navigateEnd();
+        suppressRecoveryPrompt();
+        toast('Loaded shared game from link.', 'success');
+      } catch {
+        toast('Could not load the shared game from this link.', 'error');
+      } finally {
+        try {
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        } catch {
+          // Ignore environments without the History API.
+        }
+      }
+    } else {
+      // 2) Web Share Target (GET) — shared text / URL appended as query params.
+      const shared = readSharedFromQuery(window.location.search);
+      const sharedText = shared ? pickSharedImportText(shared) : null;
+      if (sharedText) {
+        suppressRecoveryPrompt();
+        void pwaOpenHandlersRef.current?.openText(sharedText);
+        try {
+          window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+        } catch {
+          // Ignore environments without the History API.
+        }
+      }
+    }
+
+    // 3) File handler — files opened via the OS ("Open with Web KaTrain").
+    const launchQueue = (window as Window & {
+      launchQueue?: { setConsumer: (consumer: (params: { files?: Array<{ getFile: () => Promise<File> }> }) => void) => void };
+    }).launchQueue;
+    if (launchQueue && typeof launchQueue.setConsumer === 'function') {
+      launchQueue.setConsumer((params) => {
+        const handles = params?.files ?? [];
+        if (handles.length === 0) return;
+        suppressRecoveryPrompt();
+        void (async () => {
+          for (const handle of handles) {
+            try {
+              const file = await handle.getFile();
+              await pwaOpenHandlersRef.current?.openFile(file);
+            } catch {
+              toast('Could not open the file.', 'error');
+            }
+          }
+        })();
+      });
+    }
+  }, [loadGame, navigateEnd, setLoadedLibraryFile, toast]);
+
+  useEffect(() => {
+    if (autoSaveRecoveryCheckedRef.current) return;
+    autoSaveRecoveryCheckedRef.current = true;
+    const snapshot = readAutoSavedGame();
+    if (snapshot && snapshot.sgf !== generateCurrentSgf()) {
+      setAutoSaveRecovery(snapshot);
+    }
+    setAutoSaveRecoveryChecked(true);
+  }, [generateCurrentSgf]);
+
+  useEffect(() => {
+    if (!autoSaveRecoveryChecked || autoSaveRecovery) return;
+    if (!hasUnsavedChanges()) {
+      clearAutoSavedGame();
+      setAutoSaveStatus(null);
+      autoSaveTooLargeToastShownRef.current = false;
+      return;
+    }
+    setAutoSaveStatus((current) => (current?.state === 'pending' ? current : { state: 'pending' }));
+    const timeout = window.setTimeout(() => {
+      const savedAt = Date.now();
+      const result = writeAutoSavedGame(generateCurrentSgf(), undefined, savedAt);
+      if (result === 'saved') {
+        autoSaveTooLargeToastShownRef.current = false;
+        setAutoSaveStatus({ state: 'saved', savedAt });
+      } else if (result === 'too-large') {
+        setAutoSaveStatus({ state: 'too-large' });
+        if (!autoSaveTooLargeToastShownRef.current) {
+          autoSaveTooLargeToastShownRef.current = true;
+          toast(`Game is too large for recovery auto-save (${AUTO_SAVE_MAX_LABEL}). Save to Library or download SGF to keep changes.`, 'info');
+        }
+      } else {
+        setAutoSaveStatus({ state: 'failed' });
+      }
+    }, 500);
+    return () => window.clearTimeout(timeout);
+  }, [autoSaveRecovery, autoSaveRecoveryChecked, generateCurrentSgf, hasUnsavedChanges, toast, treeVersion]);
+
+  const dismissAutoSaveRecovery = useCallback(() => {
+    clearAutoSavedGame();
+    setAutoSaveRecovery(null);
+  }, []);
+
+  const restoreAutoSavedGame = useCallback(() => {
+    const snapshot = autoSaveRecovery;
+    if (!snapshot) return;
+    try {
+      const parsed = parseSgf(snapshot.sgf);
+      loadGame(parsed);
+      setLoadedLibraryFile(null);
+      navigateEnd();
+      setAutoSaveRecovery(null);
+      toast('Restored auto-saved game.', 'success');
+    } catch {
+      clearAutoSavedGame();
+      setAutoSaveRecovery(null);
+      toast('Failed to restore auto-saved game.', 'error');
+    }
+  }, [autoSaveRecovery, loadGame, navigateEnd, setLoadedLibraryFile, toast]);
+
+  const handleSaveCurrentSgf = useCallback(async () => {
+    const sgf = generateCurrentSgf();
+    if (await saveLoadedLibraryFile(sgf)) return;
+    try {
+      const saved = downloadSgfFromTree(useGameStore.getState().rootNode, sgfExportOptions);
+      markCurrentGameCleanAndClearAutoSave(saved);
+      toast('Downloaded SGF.', 'success');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : t('library.failedToDownloadSGF'), 'error');
+    }
+  }, [generateCurrentSgf, markCurrentGameCleanAndClearAutoSave, saveLoadedLibraryFile, sgfExportOptions, toast, t]);
+
+  const openSaveToLibraryDialog = useCallback(async () => {
+    const sgf = generateCurrentSgf();
+    try {
+      const items = await loadLibrary();
+      const initialFolderId = getLibrarySaveTargetFolderId({
+        items,
+        loadedLibraryFileId,
+        preferredFolderId: readLocalStorage(LIBRARY_CURRENT_FOLDER_STORAGE_KEY),
+      });
+      const fileCount = items.filter((item): item is LibraryFile => item.type === 'file').length;
+      const fallbackName = loadedLibraryFileName ?? loadedExternalFile?.name ?? `Game ${fileCount + 1}`;
+      setSaveToLibraryDialog({
+        sgf,
+        initialName: suggestLibraryItemNameFromSgf(sgf, fallbackName),
+        initialFolderId,
+        folderOptions: getLibraryFolderOptions(items),
+      });
+    } catch {
+      toast('Failed to open Library save dialog.', 'error');
+    }
+  }, [generateCurrentSgf, loadedExternalFile?.name, loadedLibraryFileId, loadedLibraryFileName, toast]);
+
+  const handleOpenSaveToLibraryDialog = useCallback(() => {
+    void openSaveToLibraryDialog();
+  }, [openSaveToLibraryDialog]);
+
+  const handleSaveCopyToLibrary = useCallback(async (name: string, folderId: string | null): Promise<boolean> => {
+    const sgf = saveToLibraryDialog?.sgf ?? generateCurrentSgf();
+    const itemName = name.trim().replace(/\.sgf$/i, '').trim() || 'Untitled';
+    try {
+      const items = await loadLibrary();
+      const targetFolderId =
+        folderId && items.some((item) => item.type === 'folder' && item.id === folderId) ? folderId : null;
+      const updatedAt = Date.now();
+      const uniqueName = getUniqueLibraryItemName(itemName, items, targetFolderId);
+      const newItem = createLibraryItem(uniqueName, sgf, targetFolderId, updatedAt);
+      await saveLibrary([newItem, ...items]);
+      setLoadedLibraryFile(newItem.id, newItem.name);
+      setExternalLibraryItemCreate({ item: newItem, updatedAt });
+      setLibraryVersion((prev) => prev + 1);
+      markCurrentGameCleanAndClearAutoSave(sgf);
+      toast(`Saved "${newItem.name}" to Library.`, 'success');
+      setSaveToLibraryDialog(null);
+      return true;
+    } catch {
+      toast('Failed to save game to Library.', 'error');
+      return false;
+    }
+  }, [generateCurrentSgf, markCurrentGameCleanAndClearAutoSave, saveToLibraryDialog?.sgf, setLoadedLibraryFile, toast]);
+
+  const confirmReplaceCurrentGame = useCallback(async (): Promise<UnsavedChangesChoice> => {
+    if (!hasUnsavedChanges()) return 'discard';
+    setIsUnsavedChangesOpen(true);
+    return new Promise((resolve) => {
+      unsavedChangesResolveRef.current = resolve;
+    });
+  }, [hasUnsavedChanges]);
+
+  const prepareForGameReplacement = useCallback(async () => {
+    const choice = await confirmReplaceCurrentGame();
+    if (choice === 'cancel') return false;
+    if (choice === 'save') await handleSaveCurrentSgf();
+    return true;
+  }, [confirmReplaceCurrentGame, handleSaveCurrentSgf]);
+
+  const handleUnsavedChangesChoice = useCallback((choice: UnsavedChangesChoice) => {
+    setIsUnsavedChangesOpen(false);
+    unsavedChangesResolveRef.current?.(choice);
+    unsavedChangesResolveRef.current = null;
+  }, []);
+
+  // Persist UI state
+  useEffect(() => {
+    saveUiState(uiState);
+  }, [uiState]);
+
+  useEffect(() => {
+    if (!isDesktop || viewportWidth < FIRST_RUN_LIBRARY_MIN_WIDTH) return;
+    writeLocalStorage(LIBRARY_OPEN_STORAGE_KEY, String(libraryOpen));
+  }, [isDesktop, libraryOpen, viewportWidth]);
+
+  useEffect(() => {
+    writeLocalStorage('web-katrain:sidebar_open:v1', String(showSidebar));
+  }, [showSidebar]);
+
+  useEffect(() => {
+    writeLocalStorage('web-katrain:top_bar_open:v1', String(topBarOpen));
+  }, [topBarOpen]);
+
+  useEffect(() => {
+    writeLocalStorage('web-katrain:bottom_bar_open:v1', String(bottomBarOpen));
+  }, [bottomBarOpen]);
+
+  useEffect(() => {
+    writeLocalStorage('web-katrain:left_panel_width:v1', String(leftPanelWidth));
+  }, [leftPanelWidth]);
+
+  useEffect(() => {
+    writeLocalStorage('web-katrain:right_panel_width:v1', String(rightPanelWidth));
+  }, [rightPanelWidth]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = getMediaQueryList(DESKTOP_LAYOUT_MEDIA);
+    const update = () => setIsDesktop(
+      mq?.matches ?? isDesktopLayoutSize(window.innerWidth, window.innerHeight)
+    );
+    update();
+    if (mq) return subscribeMediaQueryList(mq, update);
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleResize = () => setViewportWidth(window.innerWidth);
+    handleResize();
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // NOTE: desktop responsive panel behavior (library/sidebar open state per
+  // viewport width) is now owned by DesktopDashboard. The legacy auto-collapse
+  // effect was removed to avoid fighting that logic.
+
+  const getPanelLimits = useCallback(() => {
+    const minLeft = 220;
+    const minRight = 280;
+    const minMain = isDesktop ? Math.max(380, Math.min(560, Math.round(viewportWidth * 0.4))) : 0;
+    const maxLeftLimit = Math.max(minLeft, Math.min(560, Math.floor(viewportWidth * 0.32)));
+    const maxRightLimit = Math.max(minRight, Math.min(600, Math.floor(viewportWidth * 0.34)));
+    const maxLeft = Math.max(
+      minLeft,
+      Math.min(maxLeftLimit, viewportWidth - minMain - (showSidebar ? rightPanelWidth : 0))
+    );
+    const maxRight = Math.max(
+      minRight,
+      Math.min(maxRightLimit, viewportWidth - minMain - (libraryOpen ? leftPanelWidth : 0))
+    );
+    return { minLeft, minRight, maxLeft, maxRight };
+  }, [isDesktop, libraryOpen, leftPanelWidth, rightPanelWidth, showSidebar, viewportWidth]);
+
+  useEffect(() => {
+    if (!isResizingLeft && !isResizingRight) return;
+    const { minLeft, minRight, maxLeft, maxRight } = getPanelLimits();
+    const onMove = (e: MouseEvent) => {
+      if (isResizingLeft) {
+        const next = Math.min(maxLeft, Math.max(minLeft, e.clientX));
+        setLeftPanelWidth(next);
+      }
+      if (isResizingRight) {
+        const next = Math.min(maxRight, Math.max(minRight, window.innerWidth - e.clientX));
+        setRightPanelWidth(next);
+      }
+    };
+    const onUp = () => {
+      setIsResizingLeft(false);
+      setIsResizingRight(false);
+    };
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      document.body.style.cursor = '';
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [
+    getPanelLimits,
+    isResizingLeft,
+    isResizingRight,
+  ]);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    const { minLeft, minRight, maxLeft, maxRight } = getPanelLimits();
+
+    if (libraryOpen) {
+      const nextLeft = Math.min(maxLeft, Math.max(minLeft, leftPanelWidth));
+      if (nextLeft !== leftPanelWidth) setLeftPanelWidth(nextLeft);
+    }
+    if (showSidebar) {
+      const nextRight = Math.min(maxRight, Math.max(minRight, rightPanelWidth));
+      if (nextRight !== rightPanelWidth) setRightPanelWidth(nextRight);
+    }
+  }, [getPanelLimits, isDesktop, libraryOpen, leftPanelWidth, rightPanelWidth, showSidebar]);
+
+  // Apply per-mode analysis controls to settings on mode changes
+  useEffect(() => {
+    if (lastAppliedModeControlsRef.current === mode) return;
+    lastAppliedModeControlsRef.current = mode;
+    updateSettings(modeControls);
+  }, [mode, modeControls, updateSettings]);
+
+  // Keep mode controls in sync if settings are changed elsewhere
+  useEffect(() => {
+    setUiState((prev) => ({
+      ...prev,
+      analysisControls: {
+        ...prev.analysisControls,
+        [prev.mode]: {
+          analysisShowChildren: settings.analysisShowChildren,
+          analysisShowEval: settings.analysisShowEval,
+          analysisShowHints: settings.analysisShowHints,
+          analysisShowPolicy: settings.analysisShowPolicy,
+          analysisShowOwnership: settings.analysisShowOwnership,
+        },
+      },
+    }));
+  }, [
+    settings.analysisShowChildren,
+    settings.analysisShowEval,
+    settings.analysisShowHints,
+    settings.analysisShowPolicy,
+    settings.analysisShowOwnership,
+  ]);
+
+  // Auto-run analysis when in analysis mode
+  useEffect(() => {
+    if (!isAnalysisMode) return;
+    void runAnalysis();
+  }, [currentNode.id, isAnalysisMode, runAnalysis]);
+
+  // PV animation
+  const activeHoverMove = reportHoverMove ?? hoveredMove;
+  const boardAnalysisOverlaysActive = isAnalysisMode && isContinuousAnalysis;
+  const pvOverlayEnabled = boardAnalysisOverlaysActive || !!reportHoverMove;
+  const pvKey = useMemo(() => {
+    const pv = activeHoverMove?.pv;
+    if (!pvOverlayEnabled || !pv || pv.length === 0) return null;
+    return `${currentNode.id}|${pv.join(' ')}`;
+  }, [currentNode.id, activeHoverMove, pvOverlayEnabled]);
+
+  const evalColors = useMemo(() => getKaTrainEvalColors(settings.trainerTheme), [settings.trainerTheme]);
+  const pvAnimTimeS = useMemo(() => {
+    if (reportHoverMove) return 0;
+    const t = settings.animPvTimeSeconds;
+    return typeof t === 'number' && Number.isFinite(t) ? t : 0.5;
+  }, [reportHoverMove, settings.animPvTimeSeconds]);
+
+  useEffect(() => {
+    if (!pvKey || pvAnimTimeS <= 0) {
+      setPvAnim(null);
+      return;
+    }
+    const now = getAnimationNow();
+    setPvAnim((prev) => (prev?.key === pvKey ? prev : { key: pvKey, startMs: now }));
+    setPvAnimNowMs(now);
+  }, [pvKey, pvAnimTimeS]);
+
+  const pvLen = activeHoverMove?.pv?.length ?? 0;
+  useEffect(() => {
+    if (!pvAnim) return;
+    if (!pvKey || pvKey !== pvAnim.key) return;
+    if (pvLen <= 0) return;
+
+    const delayMs = Math.max(pvAnimTimeS, 0.1) * 1000;
+    let frame: AnimationFrameHandle | null = null;
+    const tick = () => {
+      const now = getAnimationNow();
+      setPvAnimNowMs(now);
+      const upToMove = Math.min(pvLen, (now - pvAnim.startMs) / delayMs);
+      if (upToMove < pvLen) frame = requestAnimationFrameSafe(tick);
+    };
+    frame = requestAnimationFrameSafe(tick);
+    return () => cancelAnimationFrameSafe(frame);
+  }, [pvAnim, pvAnimTimeS, pvKey, pvLen]);
+
+  const pvUpToMove = useMemo(() => {
+    const pv = activeHoverMove?.pv;
+    if (!pvOverlayEnabled || !pv || pv.length === 0) return null;
+    if (pvAnimTimeS <= 0) return pv.length;
+    if (!pvAnim || pvAnim.key !== pvKey) return pv.length;
+    const delayMs = Math.max(pvAnimTimeS, 0.1) * 1000;
+    return Math.min(pv.length, (pvAnimNowMs - pvAnim.startMs) / delayMs);
+  }, [activeHoverMove, pvOverlayEnabled, pvAnim, pvAnimNowMs, pvAnimTimeS, pvKey]);
+
+  const passPv = useMemo(() => {
+    const pv = activeHoverMove?.pv;
+    if (!pvOverlayEnabled || !pv || pv.length === 0) return null;
+    const upToMove = typeof pvUpToMove === 'number' ? pvUpToMove : pv.length;
+    const opp: Player = currentPlayer === 'black' ? 'white' : 'black';
+    let last: { idx: number; player: Player } | null = null;
+    for (let i = 0; i < pv.length; i++) {
+      if (i > upToMove) break;
+      const m = parseGtpMove(pv[i]!, boardSize);
+      if (m?.kind === 'pass') last = { idx: i + 1, player: i % 2 === 0 ? currentPlayer : opp };
+    }
+    return last;
+  }, [boardSize, currentPlayer, activeHoverMove, pvOverlayEnabled, pvUpToMove]);
+
+  const noteCount = useMemo(() => {
+    void treeVersion;
+    let count = 0;
+    const stack: GameNode[] = [rootNode];
+    while (stack.length > 0) {
+      const node = stack.pop()!;
+      if (node.note && node.note.trim()) count += 1;
+      for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]!);
+    }
+    return count;
+  }, [rootNode, treeVersion]);
+
+  // Close popovers on outside clicks
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest('[data-menu-popover]')) return;
+      setAnalysisMenuOpen(false);
+      setViewMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, []);
+
+  // Computed values
+  const engineModelLabel = useMemo(
+    () => getEngineModelLabel(engineModelName, settings.katagoModelUrl),
+    [engineModelName, settings.katagoModelUrl]
+  );
+
+  const engineSummary = useMemo(() => getEngineStatusSummary({
+    status: engineStatus,
+    error: engineError,
+    requestedBackend: settings.katagoBackend,
+    activeBackend: engineBackend,
+    modelLabel: engineModelLabel,
+    modelUrl: settings.katagoModelUrl,
+  }), [engineBackend, engineError, engineModelLabel, engineStatus, settings.katagoBackend, settings.katagoModelUrl]);
+  const engineDot = engineSummary.dotClass;
+  const engineMeta = engineSummary.compactLabel;
+  const engineMetaTitle = engineSummary.title;
+
+  const statusText = engineError
+    ? t('common.statusEngineError', { error: engineError })
+    : isSelfplayToEnd
+      ? t('common.selfplayToEndHint')
+      : isSelectingRegionOfInterest
+        ? t('common.selectRegionOfInterest')
+        : scoringMode
+          ? t('common.scoringMode')
+        : notification?.message
+          ? notification.message
+          : isInsertMode
+            ? t('common.insertMode')
+            : isGameAnalysisRunning
+              ? t('common.analyzingGame', { type: gameAnalysisType ?? '…', done: gameAnalysisDone, total: gameAnalysisTotal })
+              : isContinuousAnalysis
+                ? t('common.ponderingSpace')
+                : isAnalysisMode
+                  ? t('common.analysisModeOn')
+                  : t('common.ready');
+
+  const pointsLost = computePointsLost({ currentNode });
+  const winRate = analysisData?.rootWinRate ?? currentNode.analysis?.rootWinRate;
+  const scoreLead = analysisData?.rootScoreLead ?? currentNode.analysis?.rootScoreLead;
+  const showAnalysisCommandBar =
+    settings.showAnalysisBar &&
+    (mode === 'analyze' ||
+      isAnalysisMode ||
+      isGameAnalysisRunning ||
+      typeof winRate === 'number' ||
+      typeof scoreLead === 'number');
+  const [boardToolOffsetY, setBoardToolOffsetY] = useState(12);
+  const analysisCommandBarSlotClass = isGameAnalysisRunning
+    ? undefined
+    : [
+        'analysis-command-bar-slot',
+        settings.showAnalysisBar ? 'analysis-command-bar-slot--reserve' : '',
+      ].filter(Boolean).join(' ');
+
+  useLayoutEffect(() => {
+    if (!showAnalysisCommandBar) {
+      setBoardToolOffsetY(12);
+      return;
+    }
+
+    const shell = boardShellRef.current;
+    const commandContainer = analysisCommandBarRef.current;
+    if (!shell || !commandContainer) return;
+
+    let frame: AnimationFrameHandle | null = null;
+    const updateOffset = () => {
+      cancelAnimationFrameSafe(frame);
+      frame = requestAnimationFrameSafe(() => {
+        frame = null;
+        const commandBar = commandContainer.querySelector<HTMLElement>('[data-analysis-command-bar="true"]');
+        if (!commandBar) {
+          setBoardToolOffsetY(12);
+          return;
+        }
+        const shellRect = shell.getBoundingClientRect();
+        const commandRect = commandBar.getBoundingClientRect();
+        const nextOffset = Math.max(12, Math.ceil(commandRect.bottom - shellRect.top + 8));
+        setBoardToolOffsetY((current) => (current === nextOffset ? current : nextOffset));
+      });
+    };
+
+    updateOffset();
+    const ResizeObserverConstructor = getResizeObserverConstructor();
+    const observer = ResizeObserverConstructor ? new ResizeObserverConstructor(updateOffset) : null;
+    observer?.observe(shell);
+    observer?.observe(commandContainer);
+    window.addEventListener('resize', updateOffset);
+
+    return () => {
+      cancelAnimationFrameSafe(frame);
+      observer?.disconnect();
+      window.removeEventListener('resize', updateOffset);
+    };
+  }, [showAnalysisCommandBar]);
+  const totalMovesInCurrentLine = useMemo(() => {
+    void treeVersion;
+    return getCurrentLineMoveCount(currentNode, activeBranchChildIds);
+  }, [activeBranchChildIds, currentNode, treeVersion]);
+  const currentMoveNumber = useMemo(() => {
+    void treeVersion;
+    return getCurrentLineMoveNumber(currentNode);
+  }, [currentNode, treeVersion]);
+  const branchInfo = useMemo(() => {
+    void treeVersion;
+    return getBranchInfo(currentNode);
+  }, [currentNode, treeVersion]);
+  const passPolicyColor = useMemo(() => {
+    if (!boardAnalysisOverlaysActive) return null;
+    if (!settings.analysisShowPolicy) return null;
+    const policy = (analysisData ?? currentNode.analysis)?.policy;
+    if (!policy) return null;
+    const passPolicy = policy[boardSize * boardSize];
+    if (!Number.isFinite(passPolicy)) return null;
+    const polOrder = 5 - Math.trunc(-Math.log10(Math.max(1e-9, passPolicy - 1e-9)));
+    if (polOrder < 0) return null;
+    const col = evalColors[Math.min(evalColors.length - 1, Math.max(0, polOrder))]!;
+    return rgba(col, GHOST_ALPHA);
+  }, [analysisData, boardAnalysisOverlaysActive, boardSize, currentNode.analysis, evalColors, settings.analysisShowPolicy]);
+
+  const winRateLabel = typeof winRate === 'number' ? `${(winRate * 100).toFixed(1)}%` : null;
+  const scoreLeadLabel = typeof scoreLead === 'number' ? formatResultScoreLead(scoreLead) : null;
+  const pointsLostLabel = typeof pointsLost === 'number' ? summarizePointsLost(pointsLost).label : null;
+
+  const setMode = (next: UiMode) => {
+    setUiState((prev) => ({ ...prev, mode: next }));
+  };
+
+  const updateControls = (partial: Partial<AnalysisControlsState>) => {
+    updateSettings(partial);
+    setUiState((prev) => ({
+      ...prev,
+      analysisControls: {
+        ...prev.analysisControls,
+        [prev.mode]: { ...prev.analysisControls[prev.mode], ...partial },
+      },
+    }));
+  };
+
+  const updatePanels = (
+    partial:
+      | Partial<UiState['panels'][UiMode]>
+      | ((current: UiState['panels'][UiMode]) => Partial<UiState['panels'][UiMode]>)
+  ) => {
+    setUiState((prev) => {
+      const current = prev.panels[prev.mode];
+      const nextPartial = typeof partial === 'function' ? partial(current) : partial;
+      return {
+        ...prev,
+        panels: { ...prev.panels, [prev.mode]: { ...current, ...nextPartial } },
+      };
+    });
+  };
+
+  const toggleShapeCoach = () => {
+    setUiState((prev) => ({ ...prev, shapeCoachEnabled: !prev.shapeCoachEnabled }));
+  };
+
+  const isMobile = !isDesktop;
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    setMobileHomeOpen(false);
+  }, [isDesktop]);
+
+  const closeMobileHome = () => {
+    writeLocalStorage(MOBILE_HOME_DISMISSED_KEY, 'true');
+    setMobileHomeOpen(false);
+  };
+
+  const openMobileHome = () => {
+    setAnalysisMenuOpen(false);
+    setViewMenuOpen(false);
+    setMobileHomeOpen(true);
+  };
+
+  const openRightPanelForTab = (tab: MobileTab) => {
+    setRightPanelOpen(true);
+    setLibraryOpen(false);
+    setMobileTab(tab);
+    if (tab === 'tree') updatePanels({ treeOpen: true });
+    if (tab === 'info') updatePanels({ infoOpen: true, notesOpen: true, analysisOpen: true, graphOpen: true, statsOpen: true });
+    if (tab === 'tree' || tab === 'info') {
+      setLastRightTab(tab);
+    }
+  };
+
+  const handleMobileTabChange = (tab: MobileTab) => {
+    setAnalysisMenuOpen(false);
+    setViewMenuOpen(false);
+    if (tab === 'board') {
+      setMobileTab('board');
+      setLibraryOpen(false);
+      setRightPanelOpen(false);
+      return;
+    }
+    if (tab === 'library') {
+      setMobileTab('library');
+      setLibraryOpen(true);
+      setRightPanelOpen(false);
+      return;
+    }
+    openRightPanelForTab(tab);
+  };
+
+  const handleToggleLibrary = () => {
+    if (isMobile) {
+      handleMobileTabChange(libraryOpen ? 'board' : 'library');
+      return;
+    }
+    setLibraryOpen((prev) => !prev);
+  };
+
+  const handleCloseLibrary = () => {
+    setLibraryOpen(false);
+    if (isMobile) setMobileTab('board');
+  };
+
+  const handleToggleSidebar = () => {
+    if (isMobile) {
+      handleMobileTabChange(rightPanelOpen ? 'board' : lastRightTab);
+      return;
+    }
+    setShowSidebar((prev) => !prev);
+  };
+
+  const handleToggleTopBar = () => {
+    setTopBarOpen((prev) => !prev);
+  };
+
+  const handleToggleBottomBar = () => {
+    setBottomBarOpen((prev) => !prev);
+  };
+
+  const handleOpenSidePanel = () => {
+    if (isMobile) {
+      handleMobileTabChange(lastRightTab);
+      return;
+    }
+    setRightPanelOpen(true);
+  };
+
+  const openCurrentNoteEditor = () => {
+    setAnalysisMenuOpen(false);
+    setViewMenuOpen(false);
+    setMenuOpen(false);
+    if (isMobile) {
+      openRightPanelForTab('info');
+    } else {
+      setShowSidebar(true);
+      setRightPanelOpen(true);
+    }
+    updatePanels((current) => ({ notesOpen: true, notes: { ...current.notes, notes: true } }));
+    setNoteFocusRequest((request) => request + 1);
+  };
+
+  const selectEditTool = (tool: EditTool) => {
+    setAnalysisMenuOpen(false);
+    setViewMenuOpen(false);
+    setMenuOpen(false);
+    if (!isEditMode) toggleEditMode();
+    setEditTool(tool);
+  };
+
+  const runMoveTreeCommand = (command: MoveTreeCommand) => {
+    setAnalysisMenuOpen(false);
+    setViewMenuOpen(false);
+    setMenuOpen(false);
+    if (isMobile) {
+      openRightPanelForTab('tree');
+    } else {
+      setShowSidebar(true);
+      setRightPanelOpen(true);
+      updatePanels({ treeOpen: true });
+    }
+    window.setTimeout(() => dispatchMoveTreeCommand(command), 0);
+  };
+
+  const handleCloseRightPanel = () => {
+    if (isMobile) {
+      setRightPanelOpen(false);
+      setMobileTab('board');
+    } else {
+      setShowSidebar(false);
+    }
+  };
+
+  const openShortcutSettings = useCallback(() => {
+    setAnalysisMenuOpen(false);
+    setViewMenuOpen(false);
+    setMenuOpen(false);
+    setIsKeyboardHelpOpen(false);
+    saveSettingsActiveTab('shortcuts');
+    setIsSettingsOpen(true);
+  }, []);
+
+  const handleLoadClick = () => fileInputRef.current?.click();
+
+  useEffect(() => {
+    if (uploadedModelRestoreHandledRef.current) return;
+    let cancelled = false;
+    const restorePromise = uploadedModelRestorePromiseRef.current ?? restorePersistedUploadedModelUrl(settings.katagoModelUrl);
+    uploadedModelRestorePromiseRef.current = restorePromise;
+
+    void restorePromise.then((restored) => {
+      if (cancelled || uploadedModelRestoreHandledRef.current) return;
+      uploadedModelRestoreHandledRef.current = true;
+      if (!restored) return;
+      updateSettings({ katagoModelUrl: restored.url });
+      toast(`Restored uploaded KataGo model weights "${restored.name}".`, 'success');
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.katagoModelUrl, toast, updateSettings]);
+
+  const handleModelWeightsFile = useCallback(async (file: File): Promise<boolean> => {
+    const error = validateModelUploadFile(file);
+    if (error) {
+      toast(error, 'error');
+      return false;
+    }
+    try {
+      updateSettings({ katagoModelUrl: createUploadedModelUrl(file, settings.katagoModelUrl) });
+    } catch (uploadError) {
+      toast(uploadError instanceof Error ? uploadError.message : t('engine.couldNotLoadThisModelFile'), 'error');
+      return false;
+    }
+    const persisted = await savePersistedUploadedModel(file);
+    toast(
+      persisted
+        ? `Loaded and saved KataGo model weights "${file.name}".`
+        : `Loaded KataGo model weights "${file.name}" for this session.`,
+      'success'
+    );
+    return true;
+  }, [settings.katagoModelUrl, toast, updateSettings, t]);
+
+  const openNewGameWithGuard = useCallback(async () => {
+    setMenuOpen(false);
+    if (!(await prepareForGameReplacement())) return;
+    setIsNewGameOpen(true);
+  }, [prepareForGameReplacement]);
+
+  const startQuickNewGame = useCallback(async () => {
+    setMenuOpen(false);
+    setMobileHomeOpen(false);
+    setIsNewGameOpen(false);
+    if (!(await prepareForGameReplacement())) return;
+    startNewGame({
+      komi,
+      rules: settings.gameRules,
+      boardSize: settings.defaultBoardSize,
+      handicap: settings.defaultHandicap,
+    });
+    setLoadedLibraryFile(null);
+    setScoringMode(false);
+    setManualDeadStones(new Set());
+    markCurrentGameCleanAndClearAutoSave();
+    toast(`Started ${settings.defaultBoardSize}x${settings.defaultBoardSize} game.`, 'success');
+  }, [
+    komi,
+    markCurrentGameCleanAndClearAutoSave,
+    prepareForGameReplacement,
+    settings.defaultBoardSize,
+    settings.defaultHandicap,
+    settings.gameRules,
+    startNewGame,
+    setLoadedLibraryFile,
+    toast,
+  ]);
+
+  const loadLocalSgfText = async (text: string, sourceName: string): Promise<boolean> => {
+    const parsed = parseSgf(text);
+    if (!(await prepareForGameReplacement())) return false;
+    loadGame(parsed);
+    const restoredAnalysisCount = useGameStore.getState().analysisCacheSize;
+    setLoadedLibraryFile(null);
+    setLoadedExternalFile({ kind: 'file', name: sourceName || getImportedSgfNameFromProperties(parsed.tree?.props, t('common.loadedSgf')) });
+    markCurrentGameCleanAndClearAutoSave();
+    toast(appendRestoredAnalysisSummary(`Loaded "${sourceName || 'SGF'}".`, restoredAnalysisCount), 'success');
+    return true;
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      if (isKataGoModelWeightsFile(file)) {
+        await handleModelWeightsFile(file);
+        return;
+      }
+      if (isPhotoBoardImageFile(file)) {
+        openPhotoBoard(file);
+        toast('Opened photo board from image.', 'info');
+        return;
+      }
+      if (isUnsupportedPhotoBoardImageFile(file)) {
+        toast(PHOTO_BOARD_UNSUPPORTED_IMAGE_MESSAGE, 'error');
+        return;
+      }
+      if (!file.name.toLowerCase().endsWith('.sgf')) {
+        toast('Choose an SGF file, board photo, or KataGo model weights.', 'error');
+        return;
+      }
+      const text = await file.text();
+      await loadLocalSgfText(text, file.name);
+    } catch {
+      toast('Failed to parse SGF file.', 'error');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleLoadFromLibrary = async (sgfText: string): Promise<boolean> => {
+    try {
+      const parsed = parseSgf(sgfText);
+      if (!(await prepareForGameReplacement())) return false;
+      loadGame(parsed);
+      markCurrentGameCleanAndClearAutoSave();
+      return true;
+    } catch {
+      toast('Failed to load SGF from library.', 'error');
+      return false;
+    }
+  };
+
+  const handleCopySgf = async () => {
+    const sgf = generateSgfFromTree(rootNode, sgfExportOptions);
+    if (await copyTextToClipboard(sgf)) {
+      toast('Copied SGF to clipboard.', 'success');
+      return;
+    }
+
+    toast('Copy failed (clipboard unavailable).', 'error');
+  };
+
+  const handleExportBoardImage = async () => {
+    const moveNumber = useGameStore.getState().currentNode.gameState.moveHistory.length;
+    if (await downloadBoardImage(rootNode, moveNumber)) {
+      toast('Exported board image (PNG).', 'success');
+      return;
+    }
+    toast('Could not export the board image.', 'error');
+  };
+
+  const handleCopyBoardImage = async () => {
+    if (await copyBoardImage()) {
+      toast('Copied board image to clipboard.', 'success');
+      return;
+    }
+    toast('Copy failed (image clipboard unavailable).', 'error');
+  };
+
+  const handleCopyShareLink = async () => {
+    const sgf = generateSgfFromTree(rootNode, sgfExportOptions);
+    const url = buildShareUrl(sgf, window.location);
+    if (!(await copyTextToClipboard(url))) {
+      toast('Copy failed (clipboard unavailable).', 'error');
+      return;
+    }
+    if (url.length > MAX_SHARE_URL_LENGTH) {
+      toast('Copied share link. It is long and may not open in every browser.', 'info');
+    } else {
+      toast('Copied share link to clipboard.', 'success');
+    }
+  };
+
+  const handlePasteSgf = () => {
+    setAnalysisMenuOpen(false);
+    setViewMenuOpen(false);
+    setMenuOpen(false);
+    setIsPasteSgfOpen(true);
+  };
+
+  const openPhotoBoard = useCallback((file: File | null = null) => {
+    setPhotoBoardInitialFile(file);
+    setIsPhotoBoardOpen(true);
+  }, []);
+
+  const closePhotoBoard = useCallback(() => {
+    setIsPhotoBoardOpen(false);
+    setPhotoBoardInitialFile(null);
+  }, []);
+
+  const handleLoadProGame = useCallback(async (sgf: string, name: string) => {
+    try {
+      const parsed = parseSgf(sgf);
+      if (!(await prepareForGameReplacement())) return;
+      loadGame(parsed);
+      const restoredAnalysisCount = useGameStore.getState().analysisCacheSize;
+      setLoadedLibraryFile(null);
+      setLoadedExternalFile({ kind: 'pasted', name: getImportedSgfNameFromProperties(parsed.tree?.props, name) });
+      markCurrentGameCleanAndClearAutoSave();
+      setIsProGamesOpen(false);
+      navigateEnd();
+      toast(appendRestoredAnalysisSummary(`Loaded ${name}.`, restoredAnalysisCount), 'success');
+    } catch {
+      toast('Failed to load pro game.', 'error');
+    }
+  }, [markCurrentGameCleanAndClearAutoSave, prepareForGameReplacement, loadGame, setLoadedLibraryFile, navigateEnd, toast]);
+
+  const handleOpenSgfFromText = useCallback(async (text: string): Promise<PasteSgfSubmitResult> => {
+    try {
+      const result = await loadSgfOrOgs(text);
+      if (!result.sgf.trim()) return 'failed';
+      const parsed = parseSgf(result.sgf);
+      if (!(await prepareForGameReplacement())) return 'cancelled';
+      loadGame(parsed);
+      const restoredAnalysisCount = useGameStore.getState().analysisCacheSize;
+      setLoadedLibraryFile(null);
+      setLoadedExternalFile(
+        result.source === 'ogs'
+          ? { kind: 'ogs', name: `ogs-${result.gameId ?? 'game'}.sgf` }
+          : { kind: 'pasted', name: getImportedSgfNameFromProperties(parsed.tree?.props, t('common.pastedSgf')) }
+      );
+      markCurrentGameCleanAndClearAutoSave();
+      toast(
+        appendRestoredAnalysisSummary(
+          result.source === 'ogs' ? t('common.downloadedOgsGame', { id: result.gameId ?? '' }) : t('common.loadedSgfToast'),
+          restoredAnalysisCount
+        ),
+        'success'
+      );
+      return 'loaded';
+    } catch {
+      toast('Failed to load SGF or OGS URL.', 'error');
+      return 'failed';
+    }
+  }, [markCurrentGameCleanAndClearAutoSave, prepareForGameReplacement, loadGame, setLoadedLibraryFile, toast]);
+
+  // Plain function (not memoised): only consumed via the handler ref assigned
+  // below during render, so it never feeds an effect/callback dependency list.
+  const handleOpenLaunchFile = async (file: File) => {
+    if (isPhotoBoardImageFile(file)) {
+      openPhotoBoard(file);
+      toast('Opened photo board from shared image.', 'info');
+      return;
+    }
+    if (file.name.toLowerCase().endsWith('.sgf') || file.type === 'application/x-go-sgf') {
+      try {
+        const text = await file.text();
+        await loadLocalSgfText(text, file.name);
+      } catch {
+        toast('Failed to open the SGF file.', 'error');
+      }
+      return;
+    }
+    toast('Unsupported file type. Open an SGF file or board image.', 'error');
+  };
+
+  // Keep the startup-effect handler ref pointed at the current callbacks.
+  pwaOpenHandlersRef.current = { openText: handleOpenSgfFromText, openFile: handleOpenLaunchFile };
+
+  const handleOpenRecent = async (item: LibraryFile) => {
+    const loaded = await handleLoadFromLibrary(item.sgf);
+    if (!loaded) return;
+    const restoredAnalysisCount = useGameStore.getState().analysisCacheSize;
+    setLoadedLibraryFile(item.id, item.name);
+    toast(appendRestoredAnalysisSummary(`Loaded "${item.name}".`, restoredAnalysisCount), 'success');
+  };
+
+  useEffect(() => {
+    const handlePasteEvent = (event: ClipboardEvent) => {
+      if (shouldIgnoreGlobalPasteTarget(event.target)) return;
+
+      const importText = getDirectGameImportText(event.clipboardData?.getData('text/plain'));
+      if (importText) {
+        event.preventDefault();
+        void handleOpenSgfFromText(importText);
+        return;
+      }
+
+      const imageFile = getPhotoBoardClipboardImageFile(event.clipboardData);
+      if (!imageFile) return;
+      event.preventDefault();
+      openPhotoBoard(imageFile);
+      toast('Opened photo board from pasted image.', 'info');
+    };
+
+    document.addEventListener('paste', handlePasteEvent);
+    return () => document.removeEventListener('paste', handlePasteEvent);
+  }, [handleOpenSgfFromText, openPhotoBoard, toast]);
+
+  const handlePasteSgfShortcut = useCallback(async () => {
+    setAnalysisMenuOpen(false);
+    setViewMenuOpen(false);
+    setMenuOpen(false);
+
+    const clipboardText = await readClipboardText();
+    const importText = getDirectGameImportText(clipboardText);
+    if (importText) {
+      await handleOpenSgfFromText(importText);
+      return;
+    }
+
+    setIsPasteSgfOpen(true);
+  }, [handleOpenSgfFromText]);
+
+  const handlePhotoBoardImport = async (sgfText: string) => {
+    try {
+      const parsed = parseSgf(sgfText);
+      if (!(await prepareForGameReplacement())) return;
+      loadGame(parsed);
+      setLoadedLibraryFile(null);
+      navigateStart();
+      markCurrentGameCleanAndClearAutoSave();
+      closePhotoBoard();
+      toast('Imported board position.', 'success');
+    } catch {
+      toast('Failed to import board position.', 'error');
+    }
+  };
+
+  const handlePhotoBoardAddSetup = async (
+    stones: Array<{ x: number; y: number; player: Player }>,
+    scannedBoardSize: number
+  ) => {
+    if (scannedBoardSize !== boardSize) {
+      toast(`Photo board is ${scannedBoardSize}x${scannedBoardSize}; current board is ${boardSize}x${boardSize}.`, 'error');
+      return;
+    }
+    const changed = applySetupStones(stones);
+    if (changed === 0) {
+      toast('No new photo board stones to add.', 'info');
+      return;
+    }
+    closePhotoBoard();
+    toast(`Added ${changed} setup stone${changed === 1 ? '' : 's'} from photo board.`, 'success');
+  };
+
+  const handlePhotoBoardPlayMove = async (x: number, y: number) => {
+    const beforeNodeId = useGameStore.getState().currentNode.id;
+    playMove(x, y);
+    const after = useGameStore.getState();
+    if (after.currentNode.id === beforeNodeId) {
+      toast('Could not play photo board move.', 'error');
+      return;
+    }
+    closePhotoBoard();
+    toast('Played photo board move.', 'success');
+  };
+
+  const handleLibraryUpdated = useCallback(() => {
+    setLibraryVersion((prev) => prev + 1);
+  }, []);
+
+  const isGameImportDragEvent = (event: React.DragEvent) =>
+    hasPotentialGameImportDrag(event.dataTransfer);
+
+  const isDragOverLibrary = (target: EventTarget | null) => {
+    if (!target || !(target instanceof HTMLElement)) return false;
+    return Boolean(target.closest('[data-dropzone="library"]'));
+  };
+
+  const resetFileDragState = useCallback(() => {
+    fileDragCounter.current = 0;
+    if (fileDragResetTimer.current) {
+      clearTimeout(fileDragResetTimer.current);
+      fileDragResetTimer.current = null;
+    }
+    setIsFileDragActive(false);
+  }, []);
+
+  const handleAppDragEnter = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!isGameImportDragEvent(event)) return;
+    if (isDragOverLibrary(event.target)) {
+      resetFileDragState();
+      return;
+    }
+    event.preventDefault();
+    if (fileDragResetTimer.current) {
+      clearTimeout(fileDragResetTimer.current);
+      fileDragResetTimer.current = null;
+    }
+    fileDragCounter.current += 1;
+    setIsFileDragActive(true);
+  };
+
+  const handleAppDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
+    if (isDragOverLibrary(event.target)) {
+      resetFileDragState();
+      return;
+    }
+    fileDragCounter.current = Math.max(0, fileDragCounter.current - 1);
+    if (fileDragCounter.current === 0) {
+      resetFileDragState();
+    }
+  };
+
+  const handleAppDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!isGameImportDragEvent(event)) return;
+    if (isDragOverLibrary(event.target)) {
+      resetFileDragState();
+      return;
+    }
+    event.preventDefault();
+    if (fileDragResetTimer.current) {
+      clearTimeout(fileDragResetTimer.current);
+    }
+    fileDragResetTimer.current = setTimeout(() => {
+      resetFileDragState();
+    }, 350);
+  };
+
+  const handleAppDrop = async (event: React.DragEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented) {
+      resetFileDragState();
+      return;
+    }
+    if (!isGameImportDragEvent(event) || isDragOverLibrary(event.target)) {
+      resetFileDragState();
+      return;
+    }
+    event.preventDefault();
+    resetFileDragState();
+    const droppedText = getDroppedSgfOrOgsText(event.dataTransfer);
+    if (!hasDraggedFiles(event.dataTransfer)) {
+      if (droppedText) {
+        await handleOpenSgfFromText(droppedText);
+      } else {
+        toast('Drop SGF text or an Online-Go game URL here.', 'error');
+      }
+      return;
+    }
+    const file = getFirstDraggedFile<File>(event.dataTransfer);
+    if (!file) {
+      if (droppedText) {
+        await handleOpenSgfFromText(droppedText);
+      } else {
+        toast('Drop SGF text or an Online-Go game URL here.', 'error');
+      }
+      return;
+    }
+    if (isKataGoModelWeightsFile(file)) {
+      await handleModelWeightsFile(file);
+      return;
+    }
+    if (isPhotoBoardImageFile(file)) {
+      openPhotoBoard(file);
+      toast('Opened photo board from dropped image.', 'info');
+      return;
+    }
+    if (isUnsupportedPhotoBoardImageFile(file)) {
+      toast(PHOTO_BOARD_UNSUPPORTED_IMAGE_MESSAGE, 'error');
+      return;
+    }
+    if (!file.name.toLowerCase().endsWith('.sgf')) {
+      toast('Drop an SGF file, OGS URL, board photo, or KataGo model weights here.', 'error');
+      return;
+    }
+    try {
+      const text = await file.text();
+      await loadLocalSgfText(text, file.name);
+    } catch {
+      toast('Failed to load the dropped SGF file.', 'error');
+    }
+  };
+
+  useEffect(() => () => {
+    if (fileDragResetTimer.current) {
+      clearTimeout(fileDragResetTimer.current);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadLibrary()
+      .then((libraryItems) => {
+        if (cancelled) return;
+        setRecentLibraryItems(
+          libraryItems
+            .filter((item): item is LibraryFile => item.type === 'file')
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .slice(0, 6)
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setRecentLibraryItems([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [libraryOpen, libraryVersion]);
+
+  const saveControlLabel = loadedLibraryFileId ? t('library.saveToLibrary') : t('library.saveSGF');
+
+  // Keyboard shortcuts
+  useKeyboardShortcuts({
+    mode,
+    sgfExportOptions,
+    saveSgf: handleSaveCurrentSgf,
+    saveCopyToLibrary: handleOpenSaveToLibraryDialog,
+    openSgf: handleLoadClick,
+    setIsSettingsOpen,
+    setIsGameAnalysisOpen,
+    setIsGameReportOpen,
+    setAnalysisMenuOpen,
+    setViewMenuOpen,
+    setMenuOpen,
+    setIsCommandPaletteOpen,
+    setIsKeyboardHelpOpen,
+    openPasteSgf: handlePasteSgfShortcut,
+    openNewGame: () => void openNewGameWithGuard(),
+    toggleLibrary: handleToggleLibrary,
+    closeLibrary: handleCloseLibrary,
+    toggleSidebar: handleToggleSidebar,
+    toggleScoringMode,
+    editCurrentNote: openCurrentNoteEditor,
+    runMoveTreeCommand,
+    toggleTopBar: handleToggleTopBar,
+    toggleBottomBar: handleToggleBottomBar,
+    toast,
+  });
+
+  const commandPaletteCommands: CommandPaletteCommand[] = (() => {
+    const closeFloatingMenus = () => {
+      setAnalysisMenuOpen(false);
+      setViewMenuOpen(false);
+      setMenuOpen(false);
+    };
+    const openSimpleModal = (open: () => void) => {
+      closeFloatingMenus();
+      open();
+    };
+    const openSettingsTab = (tab: 'general' | 'analysis' | 'ai' | 'shortcuts') => {
+      saveSettingsActiveTab(tab);
+      openSimpleModal(() => setIsSettingsOpen(true));
+    };
+    const setLiveAnalysisDepth = (visits: number) => {
+      if (isGameAnalysisRunning) {
+        toast('Stop game review before changing live MCTS depth.', 'error');
+        return;
+      }
+      updateSettings({ katagoVisits: visits });
+      if (isAnalysisMode) {
+        window.setTimeout(() => {
+          void useGameStore.getState().runAnalysis({ force: true, visits });
+        }, 0);
+      }
+      toast(`Live MCTS depth: ${formatVisitCount(visits)} visits (${visitPresetLabel(visits)}).`, 'info');
+    };
+    const toggleTopMoveHints = () => {
+      if (settings.analysisShowPolicy) {
+        toast('Move heatmap is showing; top move hints are hidden.', 'info');
+        return;
+      }
+      updateControls({ analysisShowHints: !settings.analysisShowHints });
+    };
+    const guardNavigation = (action: () => void) => {
+      if (isInsertMode) {
+        toast('Finish inserting before navigating.', 'error');
+        return;
+      }
+      action();
+    };
+    const openScoring = () => {
+      if (isEditMode || isInsertMode || isSelectingRegionOfInterest) {
+        toast('Finish editing before scoring.', 'error');
+        return false;
+      }
+      setScoringMode(true);
+      return true;
+    };
+
+    return [
+      {
+        id: 'quick-new-game',
+        label: t('newGame.quickNewGame'),
+        category: t('common.game'),
+        run: () => { void startQuickNewGame(); },
+        keywords: ['restart', 'fresh board'],
+      },
+      {
+        id: 'new-game',
+        label: t('newGame.newGameSetup'),
+        category: t('common.game'),
+        shortcutId: 'new-game',
+        run: () => { void openNewGameWithGuard(); },
+        keywords: ['board size', 'handicap', 'players'],
+      },
+      {
+        id: 'save-sgf',
+        label: saveControlLabel,
+        category: t('common.file'),
+        shortcutId: 'save-sgf',
+        run: () => { void handleSaveCurrentSgf(); },
+        keywords: ['download', 'export'],
+      },
+      {
+        id: 'save-library',
+        label: t('library.saveCopyToLibrary'),
+        category: t('common.file'),
+        shortcutId: 'save-library',
+        run: handleOpenSaveToLibraryDialog,
+        keywords: ['archive', 'collection'],
+      },
+      {
+        id: 'load-sgf',
+        label: t('engine.loadSGFPhotoModel'),
+        category: t('common.file'),
+        shortcutId: 'open-sgf',
+        run: handleLoadClick,
+        keywords: ['open', 'import', 'weights'],
+      },
+      {
+        id: 'photo-board',
+        label: t('board.openPhotoBoard'),
+        category: t('common.file'),
+        run: () => openPhotoBoard(),
+        keywords: ['scan', 'camera', 'image'],
+      },
+      {
+        id: 'video-board',
+        label: t('data.importGameFromVideo'),
+        category: t('common.file'),
+        run: () => openSimpleModal(() => setIsVideoBoardOpen(true)),
+        keywords: ['video', 'record', 'capture', 'movie', 'clip', 'sgf'],
+      },
+      {
+        id: 'print-kifu',
+        label: t('common.printKifuPDF'),
+        category: t('common.file'),
+        run: () => openSimpleModal(() => setIsKifuPrintOpen(true)),
+        keywords: ['print', 'pdf', 'diagram', 'kifu', 'export', 'moves per diagram'],
+      },
+      {
+        id: 'paste-sgf',
+        label: t('library.pasteSGFOrOGSURL'),
+        category: t('common.file'),
+        shortcutId: 'paste-sgf',
+        run: () => { void handlePasteSgfShortcut(); },
+        keywords: ['clipboard', 'load', 'read clipboard'],
+      },
+      {
+        id: 'copy-sgf',
+        label: t('library.copySGF'),
+        category: t('common.file'),
+        shortcutId: 'copy-sgf',
+        run: () => { void handleCopySgf(); },
+        keywords: ['clipboard'],
+      },
+      {
+        id: 'export-board-image',
+        label: t('board.exportBoardImagePNG'),
+        category: t('common.file'),
+        run: () => { void handleExportBoardImage(); },
+        keywords: ['png', 'screenshot', 'diagram', 'picture', 'save image', 'download image', 'share'],
+      },
+      {
+        id: 'copy-board-image',
+        label: t('board.copyBoardImage'),
+        category: t('common.file'),
+        run: () => { void handleCopyBoardImage(); },
+        keywords: ['png', 'screenshot', 'diagram', 'clipboard', 'picture', 'share'],
+      },
+      {
+        id: 'copy-share-link',
+        label: t('data.copyShareLink'),
+        category: t('common.file'),
+        run: () => { void handleCopyShareLink(); },
+        keywords: ['url', 'link', 'share', 'sgf', 'send', 'position'],
+      },
+      {
+        id: 'nav-back',
+        label: t('common.previousMove'),
+        category: t('common.navigation'),
+        shortcutId: 'nav-back',
+        run: () => { if (mode === 'play') handleUndo(); else navigateBack(); },
+        keywords: ['back', 'undo move'],
+      },
+      {
+        id: 'nav-forward',
+        label: t('common.nextMove'),
+        category: t('common.navigation'),
+        shortcutId: 'nav-forward',
+        run: () => guardNavigation(navigateForward),
+        keywords: ['forward', 'redo move'],
+      },
+      {
+        id: 'nav-back-10',
+        label: t('common.back10'),
+        category: t('common.navigation'),
+        shortcutId: 'nav-back-10',
+        run: () => { for (let i = 0; i < 10; i++) navigateBack(); },
+        keywords: ['rewind'],
+      },
+      {
+        id: 'nav-forward-10',
+        label: t('common.forward10'),
+        category: t('common.navigation'),
+        shortcutId: 'nav-forward-10',
+        run: () => guardNavigation(() => { for (let i = 0; i < 10; i++) navigateForward(); }),
+        keywords: ['advance'],
+      },
+      {
+        id: 'nav-start',
+        label: t('common.toStart'),
+        category: t('common.navigation'),
+        shortcutId: 'nav-start',
+        run: () => guardNavigation(navigateStart),
+        keywords: ['root', 'beginning'],
+      },
+      {
+        id: 'nav-end',
+        label: t('common.toEnd'),
+        category: t('common.navigation'),
+        shortcutId: 'nav-end',
+        run: () => guardNavigation(navigateEnd),
+        keywords: ['last move'],
+      },
+      {
+        id: 'branch-prev',
+        label: t('board.previousBranch'),
+        category: t('common.navigation'),
+        shortcutId: 'branch-prev',
+        run: () => guardNavigation(() => switchBranch(-1)),
+        keywords: ['variation'],
+      },
+      {
+        id: 'branch-next',
+        label: t('board.nextBranch'),
+        category: t('common.navigation'),
+        shortcutId: 'branch-next',
+        run: () => guardNavigation(() => switchBranch(1)),
+        keywords: ['variation'],
+      },
+      {
+        id: 'undo-branch-point',
+        label: t('board.undoToBranchPoint'),
+        category: t('common.navigation'),
+        shortcutId: 'undo-branch-point',
+        run: () => guardNavigation(undoToBranchPoint),
+        keywords: ['variation', 'fork'],
+      },
+      {
+        id: 'undo-main-branch',
+        label: t('board.undoToMainBranch'),
+        category: t('common.navigation'),
+        shortcutId: 'undo-main-branch',
+        run: () => guardNavigation(undoToMainBranch),
+        keywords: ['variation', 'main line'],
+      },
+      {
+        id: 'make-main-branch',
+        label: t('board.makeCurrentBranchMain'),
+        category: t('common.navigation'),
+        shortcutId: 'make-main-branch',
+        run: () => guardNavigation(makeCurrentNodeMainBranch),
+        keywords: ['variation', 'main line'],
+      },
+      {
+        id: 'prev-mistake',
+        label: t('analysis.previousMistake'),
+        category: t('common.navigation'),
+        shortcutId: 'prev-mistake',
+        run: () => guardNavigation(() => findMistake('undo')),
+        keywords: ['review', 'blunder'],
+      },
+      {
+        id: 'next-mistake',
+        label: t('analysis.nextMistake'),
+        category: t('common.navigation'),
+        shortcutId: 'next-mistake',
+        run: () => guardNavigation(() => findMistake('redo')),
+        keywords: ['review', 'blunder'],
+      },
+      {
+        id: 'toggle-library',
+        label: libraryOpen ? t('library.hideLibrary') : t('library.showLibrary'),
+        category: t('common.view'),
+        shortcutId: 'toggle-library',
+        run: handleToggleLibrary,
+        keywords: ['games', 'collection'],
+      },
+      {
+        id: 'toggle-sidebar',
+        label: showSidebar ? t('common.hideSidePanel') : t('common.showSidePanel'),
+        category: t('common.view'),
+        shortcutId: 'toggle-sidebar',
+        run: handleToggleSidebar,
+        keywords: ['layout', 'panels'],
+      },
+      {
+        id: 'center-move-tree',
+        label: t('common.centerCurrentMoveInTree'),
+        category: t('common.view'),
+        shortcutId: 'center-move-tree',
+        run: () => runMoveTreeCommand('center-current'),
+        keywords: ['game tree', 'locate', 'review'],
+      },
+      {
+        id: 'toggle-move-tree-layout',
+        label: t('layout.toggleMoveTreeLayout'),
+        category: t('common.view'),
+        shortcutId: 'toggle-move-tree-layout',
+        run: () => runMoveTreeCommand('toggle-layout'),
+        keywords: ['game tree', 'horizontal', 'vertical'],
+      },
+      {
+        id: 'toggle-move-tree-map',
+        label: t('common.toggleMoveTreeMap'),
+        category: t('common.view'),
+        shortcutId: 'toggle-move-tree-map',
+        run: () => runMoveTreeCommand('toggle-minimap'),
+        keywords: ['game tree', 'minimap', 'overview'],
+      },
+      {
+        id: 'toggle-focus-mode',
+        label: focusMode ? t('common.exitFocusMode') : t('common.enterFocusMode'),
+        category: t('common.view'),
+        shortcutId: 'toggle-focus-mode',
+        run: () => {
+          closeFloatingMenus();
+          toggleFocusMode();
+        },
+        keywords: ['board only', 'distraction free', 'zen', 'hide panels'],
+      },
+      {
+        id: 'pin-variation',
+        label: t('common.pinCurrentLine'),
+        category: t('common.navigation'),
+        run: () => {
+          closeFloatingMenus();
+          pinCurrentVariation();
+        },
+        keywords: ['bookmark', 'save variation', 'recall', 'pinned'],
+      },
+      ...pinnedVariations.map((pin) => ({
+        id: `recall-variation-${pin.id}`,
+        label: `Recall pinned: ${pin.label}`,
+        category: t('common.navigation'),
+        run: () => {
+          closeFloatingMenus();
+          recallVariation(pin.id);
+        },
+        keywords: ['pinned', 'variation', 'jump', 'bookmark'],
+      })),
+      ...(pinnedVariations.length > 0
+        ? [
+            {
+              id: 'clear-pinned-variations',
+              label: t('common.clearPinnedLines'),
+              category: t('common.navigation'),
+              run: () => {
+                closeFloatingMenus();
+                clearPinnedVariations();
+              },
+              keywords: ['unpin', 'remove pinned'],
+            },
+          ]
+        : []),
+      {
+        id: 'toggle-top-bar',
+        label: topBarOpen ? t('common.hideTopBar') : t('common.showTopBar'),
+        category: t('common.view'),
+        shortcutId: 'toggle-top-bar',
+        run: handleToggleTopBar,
+        keywords: ['layout', 'header', 'chrome', 'focus'],
+      },
+      {
+        id: 'toggle-bottom-bar',
+        label: bottomBarOpen ? t('common.hideBottomControls') : t('common.showBottomControls'),
+        category: t('common.view'),
+        shortcutId: 'toggle-bottom-bar',
+        run: handleToggleBottomBar,
+        keywords: ['layout', 'navigation', 'chrome', 'focus'],
+      },
+      {
+        id: 'toggle-sound',
+        label: settings.soundEnabled ? t('common.muteSound') : t('common.enableSound'),
+        category: t('common.view'),
+        shortcutId: 'toggle-sound',
+        run: () => updateSettings({ soundEnabled: !settings.soundEnabled }),
+        keywords: ['audio', 'mute', 'volume'],
+      },
+      {
+        id: 'toggle-coordinates',
+        label: settings.showCoordinates ? t('board.hideCoordinates') : t('board.showCoordinates'),
+        category: t('common.view'),
+        shortcutId: 'toggle-coordinates',
+        run: () => updateSettings({ showCoordinates: !settings.showCoordinates }),
+        keywords: ['board labels', 'grid'],
+      },
+      {
+        id: 'toggle-move-numbers',
+        label: settings.showMoveNumbers ? t('common.hideMoveNumbers') : t('common.showMoveNumbers'),
+        category: t('common.view'),
+        shortcutId: 'toggle-move-numbers',
+        run: () => updateSettings({ showMoveNumbers: !settings.showMoveNumbers }),
+        keywords: ['stones', 'sequence'],
+      },
+      {
+        id: 'toggle-next-move-preview',
+        label: settings.showNextMovePreview ? t('common.hideNextMovePreview') : t('common.showNextMovePreview'),
+        category: t('common.view'),
+        shortcutId: 'toggle-next-move-preview',
+        run: () => updateSettings({ showNextMovePreview: !settings.showNextMovePreview }),
+        keywords: ['ghost stone', 'preview'],
+      },
+      {
+        id: 'toggle-analysis',
+        label: isAnalysisMode ? t('common.turnAnalysisOff') : t('common.turnAnalysisOn'),
+        category: t('common.analysis'),
+        shortcutId: 'toggle-analysis',
+        run: toggleAnalysisMode,
+        keywords: ['engine', 'ai'],
+      },
+      {
+        id: 'toggle-children',
+        label: settings.analysisShowChildren ? t('common.hideChildrenOverlay') : t('common.showChildrenOverlay'),
+        category: t('common.analysis'),
+        shortcutId: 'toggle-children',
+        run: () => updateControls({ analysisShowChildren: !settings.analysisShowChildren }),
+        keywords: ['legal moves', 'variations'],
+      },
+      {
+        id: 'toggle-eval',
+        label: settings.analysisShowEval ? t('common.hideEvaluationDots') : t('common.showEvaluationDots'),
+        category: t('common.analysis'),
+        shortcutId: 'toggle-eval',
+        run: () => updateControls({ analysisShowEval: !settings.analysisShowEval }),
+        keywords: ['dots', 'mistakes'],
+      },
+      {
+        id: 'toggle-hints',
+        label: settings.analysisShowHints && !settings.analysisShowPolicy ? t('common.hideTopMoveHints') : t('common.showTopMoveHints'),
+        category: t('common.analysis'),
+        shortcutId: 'toggle-hints',
+        run: toggleTopMoveHints,
+        keywords: ['best moves', 'suggestions'],
+      },
+      {
+        id: 'toggle-policy',
+        label: settings.analysisShowPolicy ? t('analysis.hideMoveHeatmap') : t('analysis.showMoveHeatmap'),
+        category: t('common.analysis'),
+        shortcutId: 'toggle-policy',
+        run: () => updateControls({ analysisShowPolicy: !settings.analysisShowPolicy }),
+        keywords: ['heatmap', 'probability', 'network'],
+      },
+      {
+        id: 'cycle-policy-metric',
+        label: t('analysis.cycleMoveHeatmapMetric'),
+        category: t('common.analysis'),
+        shortcutId: 'cycle-policy-metric',
+        run: () => {
+          updateSettings({ analysisPolicyMetric: nextPolicyHeatmapMetric(settings.analysisPolicyMetric) });
+          if (!settings.analysisShowPolicy) updateControls({ analysisShowPolicy: true });
+        },
+        keywords: ['probability label', 'score change', 'win-rate change', 'heatmap label'],
+      },
+      {
+        id: 'toggle-territory',
+        label: settings.analysisShowOwnership ? t('analysis.hideTerritoryOwnership') : t('analysis.showTerritoryOwnership'),
+        category: t('common.analysis'),
+        shortcutId: 'toggle-territory',
+        run: () => updateControls({ analysisShowOwnership: !settings.analysisShowOwnership }),
+        keywords: ['ownership', 'area'],
+      },
+      {
+        id: 'toggle-shape-coach',
+        label: shapeCoachEnabled ? t('common.hideShapeCoach') : t('common.showShapeCoach'),
+        category: t('common.analysis'),
+        run: () => {
+          toggleShapeCoach();
+          toast(shapeCoachEnabled ? t('common.shapeCoachHidden') : t('common.shapeCoachShown'), 'info');
+        },
+        keywords: ['pattern', 'move names', 'joseki', 'study', 'sensei', 'kaya'],
+      },
+      ...ANALYSIS_VISIT_PRESETS.map((visits) => {
+        const label = visitPresetLabel(visits);
+        return {
+          id: `set-live-mcts-depth-${visits}`,
+          label: `Set live MCTS depth: ${label}`,
+          category: t('common.analysis'),
+          run: () => setLiveAnalysisDepth(visits),
+          keywords: [
+            'visits',
+            'mcts',
+            'depth',
+            'live analysis',
+            `${visits}`,
+            formatVisitCount(visits),
+            visitPresetDescription(visits),
+          ],
+        };
+      }),
+      {
+        id: 'game-review',
+        label: isGameAnalysisRunning ? t('common.stopGameReview') : t('common.fastGameReview'),
+        category: t('common.analysis'),
+        run: isGameAnalysisRunning ? stopGameAnalysis : () => startFastGameAnalysis(),
+        keywords: ['analyze all', 'report'],
+      },
+      {
+        id: 'game-report',
+        label: t('analysis.openGameReport'),
+        category: t('common.analysis'),
+        shortcutId: 'game-report-modal',
+        run: () => openSimpleModal(() => setIsGameReportOpen(true)),
+        keywords: ['review', 'mistakes'],
+      },
+      {
+        id: 'score-quiz',
+        label: t('lessons.scoreQuiz'),
+        category: 'Study',
+        run: () => openSimpleModal(() => setIsScoreQuizOpen(true)),
+        keywords: ['estimate', 'quiz', 'count', 'territory', 'judgement', 'guess'],
+      },
+      {
+        id: 'rank-ladder',
+        label: t('newGame.rankLadderTournament'),
+        category: 'Study',
+        run: () => openSimpleModal(() => setIsTournamentOpen(true)),
+        keywords: ['tournament', 'ladder', 'climb', 'bot', 'rank', 'challenge'],
+      },
+      {
+        id: 'pro-games',
+        label: t('library.browseProGameLibrary'),
+        category: 'Study',
+        run: () => openSimpleModal(() => setIsProGamesOpen(true)),
+        keywords: ['professional', 'database', 'famous', 'kifu', 'player', 'event'],
+      },
+      {
+        id: 'lessons',
+        label: t('lessons.interactiveLessons'),
+        category: 'Study',
+        run: () => openSimpleModal(() => setIsLessonsOpen(true)),
+        keywords: ['learn', 'tutorial', 'teach', 'beginner', 'fundamentals', 'capture', 'eyes'],
+      },
+      {
+        id: 'guess-move',
+        label: t('lessons.guessTheMove'),
+        category: 'Study',
+        run: () => openSimpleModal(() => setIsGuessMoveOpen(true)),
+        keywords: ['predict', 'next move', 'quiz', 'pro', 'practice', 'replay'],
+      },
+      {
+        id: 'problem-practice',
+        label: t('lessons.problemPractice'),
+        category: 'Study',
+        run: () => openSimpleModal(() => setIsProblemOpen(true)),
+        keywords: ['tsumego', 'problem', 'life and death', 'puzzle', 'solve', 'tesuji'],
+      },
+      {
+        id: 'game-analysis',
+        label: t('analysis.openGameReAnalysis'),
+        category: t('common.analysis'),
+        shortcutId: 'game-analysis-modal',
+        run: () => openSimpleModal(() => setIsGameAnalysisOpen(true)),
+        keywords: ['depth', 'range'],
+      },
+      {
+        id: 'toggle-scoring',
+        label: scoringMode ? t('common.exitScoringMode') : t('analysis.scorePosition'),
+        category: t('common.game'),
+        shortcutId: 'toggle-scoring',
+        run: toggleScoringMode,
+        keywords: ['count', 'territory', 'dead stones', 'manual score'],
+      },
+      {
+        id: 'score-auto-estimate',
+        label: t('analysis.autoEstimateDeadStones'),
+        category: t('common.game'),
+        run: () => {
+          if (!openScoring()) return;
+          autoEstimateDeadStones();
+        },
+        keywords: ['score', 'territory', 'dead stones', 'ownership'],
+      },
+      {
+        id: 'score-clear-dead-stones',
+        label: t('analysis.clearScoringDeadStones'),
+        category: t('common.game'),
+        run: () => {
+          if (!openScoring()) return;
+          clearManualDeadStones();
+        },
+        keywords: ['score', 'territory', 'reset marks'],
+      },
+      {
+        id: 'score-use-final',
+        label: t('common.useFinalManualScore'),
+        category: t('common.game'),
+        run: () => {
+          if (!openScoring()) return;
+          setManualScoreMode('manual');
+        },
+        keywords: ['score', 'manual', 'final'],
+      },
+      {
+        id: 'score-done',
+        label: t('common.finishScoring'),
+        category: t('common.game'),
+        run: () => setScoringMode(false),
+        keywords: ['score', 'done', 'close'],
+      },
+      {
+        id: 'toggle-edit-mode',
+        label: isEditMode ? t('common.closeEditTools') : t('common.openEditTools'),
+        category: t('common.edit'),
+        shortcutId: 'toggle-edit-mode',
+        run: toggleEditMode,
+        keywords: ['sgf', 'setup stones', 'markers', 'labels'],
+      },
+      ...EDIT_TOOL_SHORTCUT_DEFINITIONS.map((shortcut) => ({
+        id: shortcut.id,
+        label: shortcut.label,
+        category: t('common.edit'),
+        shortcutId: shortcut.id,
+        run: () => selectEditTool(shortcut.tool),
+        keywords: ['tool', 'edit mode', shortcut.tool.replaceAll('-', ' ')],
+      })),
+      {
+        id: 'edit-note',
+        label: t('common.editCurrentNote'),
+        category: t('common.edit'),
+        shortcutId: 'edit-note',
+        run: openCurrentNoteEditor,
+        keywords: ['comment', 'annotation', 'sgf c'],
+      },
+      ...BOARD_THEME_OPTIONS.map((theme) => ({
+        id: `set-board-theme-${theme.value}`,
+        label: `Set board theme: ${theme.label}`,
+        category: t('common.appearance'),
+        run: () => {
+          updateSettings({ boardTheme: theme.value });
+          toast(`Board theme: ${theme.label}.`, 'info');
+        },
+        keywords: ['board', 'theme', 'appearance', 'kaya', theme.value],
+      })),
+      {
+        id: 'settings',
+        label: t('settings.openSettings'),
+        category: t('common.helpAndSettings'),
+        shortcutId: 'settings-modal',
+        run: () => openSimpleModal(() => setIsSettingsOpen(true)),
+        keywords: ['preferences', 'configuration'],
+      },
+      {
+        id: 'settings-general',
+        label: t('settings.openGeneralSettings'),
+        category: t('common.helpAndSettings'),
+        run: () => openSettingsTab('general'),
+        keywords: ['preferences', 'configuration', 'board', 'theme', 'sound', 'gamepad'],
+      },
+      {
+        id: 'settings-analysis',
+        label: t('analysis.openAnalysisSettings'),
+        category: t('common.helpAndSettings'),
+        run: () => openSettingsTab('analysis'),
+        keywords: ['preferences', 'configuration', 'overlays', 'review', 'visits'],
+      },
+      {
+        id: 'settings-ai',
+        label: t('engine.openAIEngineSettings'),
+        category: t('common.helpAndSettings'),
+        run: () => openSettingsTab('ai'),
+        keywords: ['preferences', 'configuration', 'model', 'backend', 'webgpu', 'upload'],
+      },
+      {
+        id: 'keyboard-help',
+        label: t('shortcuts.openKeyboardShortcuts'),
+        category: t('common.helpAndSettings'),
+        shortcutId: 'keyboard-help',
+        run: () => openSimpleModal(() => setIsKeyboardHelpOpen(true)),
+        keywords: ['hotkeys', 'keys'],
+      },
+      {
+        id: 'shortcut-settings',
+        label: t('shortcuts.customizeKeyboardShortcuts'),
+        category: t('common.helpAndSettings'),
+        run: openShortcutSettings,
+        keywords: ['hotkeys', 'keys', 'bindings', 'rebind'],
+      },
+      {
+        id: 'about',
+        label: t('common.aboutWebKatrain2'),
+        category: t('common.helpAndSettings'),
+        run: () => openSimpleModal(() => setIsAboutOpen(true)),
+        keywords: ['version', 'build'],
+      },
+    ];
+  })();
+
+  const jumpBack = (n: number) => {
+    for (let i = 0; i < n; i++) navigateBack();
+  };
+  const jumpForward = (n: number) => {
+    for (let i = 0; i < n; i++) navigateForward();
+  };
+
+  const blackName = getRootProp('PB') || t('common.black');
+  const whiteName = getRootProp('PW') || t('common.white');
+  const blackRank = getRootProp('BR');
+  const whiteRank = getRootProp('WR');
+  const moveName = currentNode.move
+    ? t('common.moveNumberLabel', { move: currentMoveNumber, player: playerToShort(currentNode.move.player), point: formatMoveLabel(currentNode.move.x, currentNode.move.y, boardSize) })
+    : currentNode.parent && currentMoveNumber > 0
+      ? `Setup ${currentMoveNumber}`
+      : t('common.root');
+  const currentMoveInsight = getMoveInsight(currentNode.move, boardSize, currentNode.parent?.gameState.board ?? null);
+
+  const handleUndo = () => {
+    const st = useGameStore.getState();
+    const lastMover = st.currentNode.move?.player ?? null;
+    const shouldUndoTwice = !!st.isAiPlaying && !!st.aiColor && lastMover === st.aiColor && st.currentPlayer !== st.aiColor;
+    navigateBack();
+    if (shouldUndoTwice) navigateBack();
+  };
+
+  const handleResign = () => {
+    setPendingResignPlayer(currentPlayer);
+  };
+
+  const confirmResign = useCallback(() => {
+    const resigningPlayer = pendingResignPlayer ?? currentPlayer;
+    const result = getResignResult(resigningPlayer);
+    setPendingResignPlayer(null);
+    resign(resigningPlayer);
+    toast(`Result: ${result}`, 'info');
+  }, [currentPlayer, pendingResignPlayer, resign, toast]);
+
+  const cancelResign = useCallback(() => {
+    setPendingResignPlayer(null);
+  }, []);
+
+  const requestClearAnalysisCache = useCallback(() => {
+    setAnalysisMenuOpen(false);
+    if (isGameAnalysisRunning) return;
+    if (analysisCacheSize <= 0) {
+      clearAnalysisCache();
+      return;
+    }
+    setIsClearAnalysisCacheConfirmOpen(true);
+  }, [analysisCacheSize, clearAnalysisCache, isGameAnalysisRunning]);
+
+  const confirmClearAnalysisCache = useCallback(() => {
+    setIsClearAnalysisCacheConfirmOpen(false);
+    clearAnalysisCache();
+  }, [clearAnalysisCache]);
+
+  const cancelClearAnalysisCache = useCallback(() => {
+    setIsClearAnalysisCacheConfirmOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (analysisCacheSize <= 0 || isGameAnalysisRunning) {
+      setIsClearAnalysisCacheConfirmOpen(false);
+    }
+  }, [analysisCacheSize, isGameAnalysisRunning]);
+
+  const handleDisableGamepadNavigation = useCallback(() => {
+    updateSettings({ gamepadNavigation: false });
+    toast('Gamepad navigation disabled.', 'info');
+  }, [toast, updateSettings]);
+
+  useTournamentWatcher();
+
+  const handlePlayTournamentGame = useCallback((ladder: LadderState) => {
+    setIsTournamentOpen(false);
+    startNewGame({ komi: ladder.komi, rules: settings.gameRules, boardSize: ladder.boardSize, handicap: ladder.handicap });
+    updateSettings({ aiStrategy: 'rank', aiRankKyu: ladder.currentKyu });
+    const opponent = ladder.userColor === 'black' ? 'white' : 'black';
+    // Start a fresh game first, then hand the opponent color to the rank bot.
+    window.setTimeout(() => {
+      useGameStore.getState().toggleAi(opponent);
+      useTournamentStore.getState().beginGame();
+    }, 0);
+    toast(
+      t('common.ladderGameStarted', {
+        size: ladder.boardSize,
+        color: ladder.userColor === 'black' ? t('common.white') : t('common.black'),
+      }),
+      'success',
+    );
+  }, [startNewGame, updateSettings, settings.gameRules, toast, t]);
+
+  const handlePlayGauntletGame = useCallback((gauntlet: GauntletState) => {
+    setIsTournamentOpen(false);
+    const opponentKyu = currentGauntletOpponentKyu(gauntlet);
+    startNewGame({ komi: gauntlet.komi, rules: settings.gameRules, boardSize: gauntlet.boardSize, handicap: gauntlet.handicap });
+    updateSettings({ aiStrategy: 'rank', aiRankKyu: opponentKyu });
+    const opponent = gauntlet.userColor === 'black' ? 'white' : 'black';
+    window.setTimeout(() => {
+      useGameStore.getState().toggleAi(opponent);
+      useTournamentStore.getState().beginGauntletGame();
+    }, 0);
+    toast(`Gauntlet game ${gauntlet.index + 1}/4 vs ${formatKyuRank(opponentKyu)} started.`, 'success');
+  }, [startNewGame, updateSettings, settings.gameRules, toast]);
+
+  const gamepadStatus = useGamepadNavigation({
+    enabled:
+      settings.gamepadNavigation &&
+      !scoringMode &&
+      !isSelectingRegionOfInterest &&
+      !isInsertMode &&
+      !isEditMode &&
+      !isSettingsOpen &&
+      !isGameAnalysisOpen &&
+      !isGameReportOpen &&
+      !isKeyboardHelpOpen &&
+      !isNewGameOpen &&
+      !isPhotoBoardOpen &&
+      !isPasteSgfOpen &&
+      !isUnsavedChangesOpen &&
+      !isScoreQuizOpen &&
+      !isTournamentOpen &&
+      !isProGamesOpen &&
+      !isLessonsOpen &&
+      !isGuessMoveOpen &&
+      !isProblemOpen &&
+      !isVideoBoardOpen &&
+      !pendingResignPlayer,
+    handlers: {
+      back: mode === 'play' ? handleUndo : navigateBack,
+      forward: navigateForward,
+      backFast: () => jumpBack(10),
+      forwardFast: () => jumpForward(10),
+      start: navigateStart,
+      end: navigateEnd,
+      branchPrev: () => switchBranch(-1),
+      branchNext: () => switchBranch(1),
+    },
+  });
+  const currentGameDirty = hasUnsavedChanges();
+  const desktopBottomControlsHeight =
+    !isMobile && settings.showBoardControls && bottomBarOpen ? 'var(--ui-bar-height)' : '0px';
+  const mobileBottomControlsHeight =
+    isMobile && settings.showBoardControls && bottomBarOpen && mobileTab === 'board' ? 'var(--ui-bar-height)' : '0px';
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty('--desktop-bottom-controls-height', desktopBottomControlsHeight);
+    root.style.setProperty('--mobile-bottom-controls-height', mobileBottomControlsHeight);
+    return () => {
+      root.style.removeProperty('--desktop-bottom-controls-height');
+      root.style.removeProperty('--mobile-bottom-controls-height');
+    };
+  }, [desktopBottomControlsHeight, mobileBottomControlsHeight]);
+
+  return (
+    <div
+      className="relative flex flex-col h-screen h-[100dvh] overflow-hidden app-root ui-root font-sans mobile-safe-inset"
+      onDragEnter={handleAppDragEnter}
+      onDragLeave={handleAppDragLeave}
+      onDragOver={handleAppDragOver}
+      onDrop={handleAppDrop}
+    >
+      <Suspense fallback={null}>
+        {isSettingsOpen && <SettingsModal onClose={() => setIsSettingsOpen(false)} />}
+        {isAboutOpen && <AboutDialog onClose={() => setIsAboutOpen(false)} />}
+        {autoSaveRecovery && (
+          <AutoSaveRecoveryModal
+            snapshot={autoSaveRecovery}
+            onRestore={restoreAutoSavedGame}
+            onDismiss={dismissAutoSaveRecovery}
+          />
+        )}
+        {isUnsavedChangesOpen && (
+          <UnsavedChangesModal
+            onChoice={handleUnsavedChangesChoice}
+            saveTarget={loadedLibraryFileId ? 'library' : 'download'}
+          />
+        )}
+        {isGameAnalysisOpen && <GameAnalysisModal onClose={() => setIsGameAnalysisOpen(false)} />}
+        {isKifuPrintOpen && <KifuPrintModal onClose={() => setIsKifuPrintOpen(false)} />}
+        {isGameReportOpen && (
+          <GameReportModal
+            onClose={() => {
+              setIsGameReportOpen(false);
+              setReportHoverMove(null);
+            }}
+            setReportHoverMove={setReportHoverMove}
+          />
+        )}
+        {isCommandPaletteOpen && (
+          <CommandPaletteModal
+            commands={commandPaletteCommands}
+            onClose={() => setIsCommandPaletteOpen(false)}
+          />
+        )}
+        {isKeyboardHelpOpen && (
+          <KeyboardHelpModal
+            onClose={() => setIsKeyboardHelpOpen(false)}
+            onOpenShortcutSettings={openShortcutSettings}
+          />
+        )}
+        {isScoreQuizOpen && (
+          <ScoreQuizModal onClose={() => setIsScoreQuizOpen(false)} />
+        )}
+        {isTournamentOpen && (
+          <TournamentModal
+            onClose={() => setIsTournamentOpen(false)}
+            onPlayGame={handlePlayTournamentGame}
+            onPlayGauntletGame={handlePlayGauntletGame}
+          />
+        )}
+        {isProGamesOpen && (
+          <ProGamesModal
+            onClose={() => setIsProGamesOpen(false)}
+            onLoadGame={handleLoadProGame}
+          />
+        )}
+        {isLessonsOpen && (
+          <LessonsModal onClose={() => setIsLessonsOpen(false)} />
+        )}
+        {isGuessMoveOpen && (
+          <GuessMoveModal onClose={() => setIsGuessMoveOpen(false)} />
+        )}
+        {isProblemOpen && (
+          <ProblemModal onClose={() => setIsProblemOpen(false)} />
+        )}
+        {isVideoBoardOpen && (
+          <VideoBoardModal
+            onClose={() => setIsVideoBoardOpen(false)}
+            onImportSgf={async (sgf) => { await handlePhotoBoardImport(sgf); setIsVideoBoardOpen(false); }}
+            defaultBoardSize={boardSize}
+          />
+        )}
+        {isPhotoBoardOpen && (
+          <PhotoBoardModal
+            onClose={closePhotoBoard}
+            onImportSgf={handlePhotoBoardImport}
+            onAddSetupStones={handlePhotoBoardAddSetup}
+            onPlayMove={handlePhotoBoardPlayMove}
+            defaultBoardSize={boardSize}
+            defaultKomi={komi}
+            currentBoard={board}
+            currentPlayer={currentPlayer}
+            initialPhotoFile={photoBoardInitialFile}
+          />
+        )}
+        {isPasteSgfOpen && (
+          <PasteSgfModal
+            onClose={() => setIsPasteSgfOpen(false)}
+            onSubmit={handleOpenSgfFromText}
+            onOpenPhotoBoard={() => {
+              setIsPasteSgfOpen(false);
+              openPhotoBoard();
+            }}
+          />
+        )}
+        {saveToLibraryDialog && (
+          <SaveToLibraryDialog
+            open
+            initialName={saveToLibraryDialog.initialName}
+            folderOptions={saveToLibraryDialog.folderOptions}
+            initialFolderId={saveToLibraryDialog.initialFolderId}
+            onClose={() => setSaveToLibraryDialog(null)}
+            onSave={handleSaveCopyToLibrary}
+          />
+        )}
+        {isNewGameOpen && (
+          <NewGameModal
+            onClose={() => setIsNewGameOpen(false)}
+            onStart={({ komi: nextKomi, rules, info, aiConfig, timerConfig, boardSize: nextBoardSize, handicap: nextHandicap }) => {
+            startNewGame({ komi: nextKomi, rules, boardSize: nextBoardSize, handicap: nextHandicap });
+            setLoadedLibraryFile(null);
+            setRootProperty('PB', info.blackName);
+            setRootProperty('PW', info.whiteName);
+            setRootProperty('BR', info.blackRank);
+            setRootProperty('WR', info.whiteRank);
+            setRootProperty('EV', info.event);
+            setRootProperty('DT', info.date);
+            setRootProperty('PC', info.place);
+            setRootProperty('GN', info.gameName);
+            const timerEnabled = timerConfig.mode === 'byo-yomi';
+            const safeMainTimeMinutes = Number.isFinite(timerConfig.mainTimeMinutes)
+              ? Math.max(0, timerConfig.mainTimeMinutes)
+              : 0;
+            const safeByoLengthSeconds = Number.isFinite(timerConfig.byoLengthSeconds)
+              ? Math.max(1, Math.floor(timerConfig.byoLengthSeconds))
+              : 1;
+            const safeByoPeriods = Number.isFinite(timerConfig.byoPeriods)
+              ? Math.max(1, Math.floor(timerConfig.byoPeriods))
+              : 1;
+            const timerSettings = timerEnabled
+              ? {
+                timerMainTimeMinutes: safeMainTimeMinutes,
+                timerByoLengthSeconds: safeByoLengthSeconds,
+                timerByoPeriods: safeByoPeriods,
+              }
+              : {
+                timerMainTimeMinutes: 0,
+                timerByoLengthSeconds: 0,
+                timerByoPeriods: 0,
+                timerMinimalUseSeconds: 0,
+              };
+            updateSettings({
+              aiStrategy: aiConfig.aiStrategy,
+              aiRankKyu: aiConfig.aiRankKyu,
+              aiScoreLossStrength: aiConfig.aiScoreLossStrength,
+              aiPolicyOpeningMoves: aiConfig.aiPolicyOpeningMoves,
+              aiWeightedPickOverride: aiConfig.aiWeightedPickOverride,
+              aiWeightedWeakenFac: aiConfig.aiWeightedWeakenFac,
+              aiWeightedLowerBound: aiConfig.aiWeightedLowerBound,
+              aiPickPickOverride: aiConfig.aiPickPickOverride,
+              aiPickPickN: aiConfig.aiPickPickN,
+              aiPickPickFrac: aiConfig.aiPickPickFrac,
+              aiLocalPickOverride: aiConfig.aiLocalPickOverride,
+              aiLocalStddev: aiConfig.aiLocalStddev,
+              aiLocalPickN: aiConfig.aiLocalPickN,
+              aiLocalPickFrac: aiConfig.aiLocalPickFrac,
+              aiLocalEndgame: aiConfig.aiLocalEndgame,
+              aiTenukiPickOverride: aiConfig.aiTenukiPickOverride,
+              aiTenukiStddev: aiConfig.aiTenukiStddev,
+              aiTenukiPickN: aiConfig.aiTenukiPickN,
+              aiTenukiPickFrac: aiConfig.aiTenukiPickFrac,
+              aiTenukiEndgame: aiConfig.aiTenukiEndgame,
+              aiInfluencePickOverride: aiConfig.aiInfluencePickOverride,
+              aiInfluencePickN: aiConfig.aiInfluencePickN,
+              aiInfluencePickFrac: aiConfig.aiInfluencePickFrac,
+              aiInfluenceThreshold: aiConfig.aiInfluenceThreshold,
+              aiInfluenceLineWeight: aiConfig.aiInfluenceLineWeight,
+              aiInfluenceEndgame: aiConfig.aiInfluenceEndgame,
+              aiTerritoryPickOverride: aiConfig.aiTerritoryPickOverride,
+              aiTerritoryPickN: aiConfig.aiTerritoryPickN,
+              aiTerritoryPickFrac: aiConfig.aiTerritoryPickFrac,
+              aiTerritoryThreshold: aiConfig.aiTerritoryThreshold,
+              aiTerritoryLineWeight: aiConfig.aiTerritoryLineWeight,
+              aiTerritoryEndgame: aiConfig.aiTerritoryEndgame,
+              aiJigoTargetScore: aiConfig.aiJigoTargetScore,
+              aiOwnershipMaxPointsLost: aiConfig.aiOwnershipMaxPointsLost,
+              aiOwnershipSettledWeight: aiConfig.aiOwnershipSettledWeight,
+              aiOwnershipOpponentFac: aiConfig.aiOwnershipOpponentFac,
+              aiOwnershipMinVisits: aiConfig.aiOwnershipMinVisits,
+              aiOwnershipAttachPenalty: aiConfig.aiOwnershipAttachPenalty,
+              aiOwnershipTenukiPenalty: aiConfig.aiOwnershipTenukiPenalty,
+              ...timerSettings,
+            });
+            const opponent = aiConfig.opponent === 'none' ? null : aiConfig.opponent;
+            useGameStore.setState({ isAiPlaying: !!opponent, aiColor: opponent });
+            const after = useGameStore.getState();
+            if (after.isAiPlaying && after.aiColor === after.currentPlayer) {
+              window.setTimeout(() => after.makeAiMove(), 0);
+            }
+            markCurrentGameCleanAndClearAutoSave();
+            setIsNewGameOpen(false);
+          }}
+            defaultKomi={komi}
+            defaultRules={settings.gameRules}
+            defaultBoardSize={settings.defaultBoardSize}
+            defaultHandicap={settings.defaultHandicap}
+            defaultInfo={defaultGameInfo}
+            defaultAiConfig={defaultAiConfig}
+            defaultTimerConfig={defaultTimerConfig}
+          />
+        )}
+      </Suspense>
+
+      <input type="file" ref={fileInputRef} onChange={handleFileChange} className="hidden" accept={mainFileInputAccept} />
+
+      {isFileDragActive && (
+        <div className="absolute inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm pointer-events-none">
+          <div className="rounded-xl border-2 border-dashed border-[var(--ui-accent)] px-6 py-4 text-center ui-panel">
+            <div className="text-sm font-semibold text-[var(--ui-accent)]">{t('engine.dropSGFOGSURLBoardPhotoOrModelWeights')}</div>
+            <div className="text-xs ui-text-faint">{t('engine.releaseToLoadAGameFetchOnlineGoTraceAPhotoOrSwit')}</div>
+          </div>
+        </div>
+      )}
+
+      <MenuDrawer
+        open={menuOpen && isMobile}
+        onClose={() => setMenuOpen(false)}
+        onHome={openMobileHome}
+        onQuickNewGame={() => void startQuickNewGame()}
+        onNewGame={() => void openNewGameWithGuard()}
+        onSave={handleSaveCurrentSgf}
+        saveLabel={saveControlLabel}
+        onSaveToLibrary={handleOpenSaveToLibraryDialog}
+        onLoad={handleLoadClick}
+        onScanBoard={() => openPhotoBoard()}
+        onVideoBoard={() => setIsVideoBoardOpen(true)}
+        onScoreQuiz={() => setIsScoreQuizOpen(true)}
+        onRankLadder={() => setIsTournamentOpen(true)}
+        onProGames={() => setIsProGamesOpen(true)}
+        onLessons={() => setIsLessonsOpen(true)}
+        onGuessMove={() => setIsGuessMoveOpen(true)}
+        onProblem={() => setIsProblemOpen(true)}
+        onCopy={handleCopySgf}
+        onPaste={handlePasteSgf}
+        onSettings={() => setIsSettingsOpen(true)}
+        onCommandPalette={() => setIsCommandPaletteOpen(true)}
+        onKeyboardHelp={() => setIsKeyboardHelpOpen(true)}
+        onAbout={() => setIsAboutOpen(true)}
+        appLocale={settings.appLocale}
+        onLocaleChange={(appLocale) => updateSettings({ appLocale })}
+        quickNewGameBoardSize={settings.defaultBoardSize}
+        recentItems={recentLibraryItems}
+        onOpenRecent={handleOpenRecent}
+      />
+
+      {isMobile && (
+        <MobileHome
+          open={mobileHomeOpen}
+          blackName={blackName}
+          whiteName={whiteName}
+          boardSize={boardSize}
+          moveCount={currentMoveNumber}
+          engineMeta={engineMeta}
+          gamepadName={gamepadStatus.connected ? gamepadStatus.name : null}
+          gamepadCount={gamepadStatus.count}
+          recentItems={recentLibraryItems}
+          onClose={closeMobileHome}
+          onGamepadNavigationDisable={handleDisableGamepadNavigation}
+          quickNewGameBoardSize={settings.defaultBoardSize}
+          onQuickNewGame={() => void startQuickNewGame()}
+          onNewGame={() => {
+            closeMobileHome();
+            void openNewGameWithGuard();
+          }}
+          onOpenSgf={() => {
+            closeMobileHome();
+            handleLoadClick();
+          }}
+          onScanBoard={() => {
+            closeMobileHome();
+            openPhotoBoard();
+          }}
+          onSaveToLibrary={() => {
+            closeMobileHome();
+            handleOpenSaveToLibraryDialog();
+          }}
+          onCopySgf={() => {
+            closeMobileHome();
+            void handleCopySgf();
+          }}
+          onPasteSgf={() => {
+            closeMobileHome();
+            void handlePasteSgf();
+          }}
+          onOpenLibrary={() => {
+            closeMobileHome();
+            handleMobileTabChange('library');
+          }}
+          onOpenReport={() => {
+            closeMobileHome();
+            setIsGameReportOpen(true);
+          }}
+          onOpenSettings={() => {
+            closeMobileHome();
+            setIsSettingsOpen(true);
+          }}
+          onOpenRecent={(item) => {
+            closeMobileHome();
+            void handleOpenRecent(item);
+          }}
+        />
+      )}
+
+      {isDesktop && (
+        <>
+          <DesktopDashboard
+            board={
+              <div className="relative flex h-full min-h-0 w-full min-w-0">
+                <GoBoard
+                  hoveredMove={activeHoverMove}
+                  onHoverMove={setHoveredMove}
+                  pvUpToMove={pvUpToMove}
+                  uiMode={boardUiMode}
+                  forcePvOverlay={!!reportHoverMove}
+                  scoringMode={scoringMode}
+                  scoreTerritory={manualScoreEstimate.territory}
+                  deadStones={manualDeadStones}
+                  onToggleDeadStone={toggleManualDeadStone}
+                />
+              </div>
+            }
+            boardControls={
+              <>
+                {/* Edit and scoring are mutually exclusive; hide the idle launcher for
+                    whichever mode is inactive so the strip stays a single row. */}
+                {!scoringMode && <EditToolbar isMobile={false} analysisCommandBarVisible={false} docked />}
+                {!isEditMode && <ManualScorePanel
+                  active={scoringMode}
+                  disabled={isEditMode || isInsertMode || isSelectingRegionOfInterest}
+                  isCompact={false}
+                  commandBarOffset={false}
+                  docked
+                  score={manualScoreEstimate}
+                  blackName={blackName}
+                  whiteName={whiteName}
+                  capturedBlack={capturedBlack}
+                  capturedWhite={capturedWhite}
+                  komi={komi}
+                  deadStoneCount={manualDeadStones.size}
+                  shortcutLabel={layoutShortcutLabels['toggle-scoring']}
+                  scoreMode={manualScoreMode}
+                  onToggle={toggleScoringMode}
+                  onAutoEstimate={autoEstimateDeadStones}
+                  onUseManualScore={() => setManualScoreMode('manual')}
+                  canAutoEstimate={scoreEstimateSource !== null}
+                  estimateSource={scoreEstimateSource}
+                  onClear={clearManualDeadStones}
+                  onDone={() => setScoringMode(false)}
+                />}
+              </>
+            }
+            blackName={blackName}
+            whiteName={whiteName}
+            blackRank={blackRank}
+            whiteRank={whiteRank}
+            capturedBlack={capturedBlack}
+            capturedWhite={capturedWhite}
+            komi={komi}
+            boardSize={boardSize}
+            handicap={handicap}
+            rules={settings.gameRules}
+            result={endResult}
+            currentPlayer={currentPlayer}
+            moveCount={currentMoveNumber}
+            totalMoves={totalMovesInCurrentLine}
+            loadedFileName={loadedLibraryFileName ?? loadedExternalFile?.name ?? null}
+            dirty={currentGameDirty}
+            currentNode={currentNode}
+            branchInfo={branchInfo}
+            showAnalysis={isAnalysisMode || mode === 'analyze'}
+            winRate={winRate ?? null}
+            scoreLead={scoreLead ?? null}
+            pointsLost={pointsLost}
+            pointsLostLabel={pointsLostLabel}
+            engineState={
+              engineError
+                ? 'error'
+                : engineStatus === 'loading'
+                  ? 'loading'
+                  : isGameAnalysisRunning || isContinuousAnalysis || isAnalysisMode
+                    ? 'running'
+                    : 'ready'
+            }
+            enginePillLabel={
+              engineError
+                ? t('engine.engineError')
+                : engineStatus === 'loading'
+                  ? t('engine.loadingModel')
+                  : isGameAnalysisRunning || isContinuousAnalysis || isAnalysisMode
+                    ? 'Analyzing…'
+                    : t('common.katagoReady')
+            }
+            engineMeta={engineMeta}
+            engineMetaTitle={engineMetaTitle}
+            engineBackend={engineBackend ?? ''}
+            engineModelLabel={engineModelLabel ?? ''}
+            analysisCacheSize={analysisCacheSize}
+            mode={mode}
+            setMode={setMode}
+            isContinuousAnalysis={isContinuousAnalysis}
+            toggleContinuousAnalysis={toggleContinuousAnalysis}
+            settings={settings}
+            updateControls={updateControls}
+            updateSettings={updateSettings}
+            isInsertMode={isInsertMode}
+            toggleInsertMode={toggleInsertMode}
+            isSelectingRegionOfInterest={isSelectingRegionOfInterest}
+            startSelectRegionOfInterest={startSelectRegionOfInterest}
+            focusMode={focusMode}
+            libraryOpen={libraryOpen && !focusMode}
+            setLibraryOpen={setLibraryOpen}
+            libraryWidth={leftPanelWidth}
+            libraryPanel={
+              <LibraryPanel
+                open={libraryOpen}
+                onClose={handleCloseLibrary}
+                docked
+                getCurrentSgf={() => generateSgfFromTree(rootNode, sgfExportOptions)}
+                onLoadSgf={handleLoadFromLibrary}
+                onToast={toast}
+                onOpenPhotoBoard={openPhotoBoard}
+                onLibraryUpdated={handleLibraryUpdated}
+                onCurrentSaved={markCurrentGameCleanAndClearAutoSave}
+                loadedFileId={loadedLibraryFileId}
+                loadedFileDirty={currentGameDirty}
+                onLoadedFileChange={setLoadedLibraryFile}
+                externalFileUpdate={externalLibraryFileUpdate}
+                externalItemRename={externalLibraryItemRename}
+                externalItemCreate={externalLibraryItemCreate}
+                showCloseButtonOnDesktop
+              />
+            }
+            sidebarOpen={showSidebar && !focusMode}
+            setSidebarOpen={setShowSidebar}
+            isGameAnalysisRunning={isGameAnalysisRunning}
+            gameAnalysisType={gameAnalysisType}
+            gameAnalysisDone={gameAnalysisDone}
+            gameAnalysisTotal={gameAnalysisTotal}
+            startQuickGameAnalysis={startQuickGameAnalysis}
+            startFastGameAnalysis={startFastGameAnalysis}
+            stopGameAnalysis={stopGameAnalysis}
+            onClearAnalysisCache={requestClearAnalysisCache}
+            onOpenGameReport={() => setIsGameReportOpen(true)}
+            navigateBack={navigateBack}
+            navigateForward={navigateForward}
+            navigateStart={navigateStart}
+            navigateEnd={navigateEnd}
+            navigateToMove={navigateToMove}
+            jumpBack={() => jumpBack(10)}
+            jumpForward={() => jumpForward(10)}
+            findMistake={(dir) => findMistake(dir > 0 ? 'redo' : 'undo')}
+            rotateBoard={rotateBoard}
+            switchBranch={switchBranch}
+            undoToBranchPoint={undoToBranchPoint}
+            makeCurrentNodeMainBranch={makeCurrentNodeMainBranch}
+            passTurn={passTurn}
+            onUndo={handleUndo}
+            onAiMove={requestAiMove}
+            onResign={handleResign}
+            onPlayBest={requestAiMove}
+            onNewGame={() => void openNewGameWithGuard()}
+            onSaveSgf={handleSaveCurrentSgf}
+            onCopySgf={handleCopySgf}
+            onSaveToLibrary={handleOpenSaveToLibraryDialog}
+            onLoadSgf={handleLoadClick}
+            onPasteSgf={handlePasteSgf}
+            onScanBoard={() => openPhotoBoard()}
+            onSettings={() => setIsSettingsOpen(true)}
+            onCommandPalette={() => setIsCommandPaletteOpen(true)}
+            onKeyboardHelp={() => setIsKeyboardHelpOpen(true)}
+            onAbout={() => setIsAboutOpen(true)}
+            recentItems={recentLibraryItems}
+            loadedFileId={loadedLibraryFileId}
+            onOpenRecent={handleOpenRecent}
+            toast={toast}
+          />
+          {notification && (
+            <NotificationToast
+              notification={notification}
+              onClose={clearNotification}
+              commandBarVisible={false}
+            />
+          )}
+        </>
+      )}
+
+      {!isDesktop && (
+      <div className="flex flex-1 min-h-0 min-w-0 w-full overflow-hidden">
+        <LibraryPanel
+          open={libraryOpen && !focusMode}
+          onClose={handleCloseLibrary}
+          docked={isDesktop}
+          width={leftPanelWidth}
+          getCurrentSgf={() => generateSgfFromTree(rootNode, sgfExportOptions)}
+          onLoadSgf={handleLoadFromLibrary}
+          onToast={toast}
+          onOpenPhotoBoard={openPhotoBoard}
+          isMobile={isMobile}
+          onLibraryUpdated={handleLibraryUpdated}
+          onCurrentSaved={markCurrentGameCleanAndClearAutoSave}
+          loadedFileId={loadedLibraryFileId}
+          loadedFileDirty={currentGameDirty}
+          onLoadedFileChange={setLoadedLibraryFile}
+          externalFileUpdate={externalLibraryFileUpdate}
+          externalItemRename={externalLibraryItemRename}
+          externalItemCreate={externalLibraryItemCreate}
+        />
+
+        {isDesktop && libraryOpen && (
+          <div
+            className="hidden lg:block w-1 cursor-col-resize bg-[var(--ui-border)] hover:bg-[var(--ui-border-strong)] transition-colors"
+            onMouseDown={() => setIsResizingLeft(true)}
+            onDoubleClick={handleToggleLibrary}
+          />
+        )}
+
+        {/* Main board column */}
+        <div
+          className={['flex flex-col flex-1 min-w-0 min-h-0 w-full max-w-full relative', isMobile ? 'mobile-safe-bottom' : ''].join(' ')}
+          style={isMobile ? { paddingBottom: 'calc(var(--mobile-tabbar-height) + var(--mobile-bottom-controls-height, 0px) + var(--pwa-banner-height, 0px) + env(safe-area-inset-bottom))' } : undefined}
+        >
+          {topBarOpen && !focusMode && (
+            <TopControlBar
+              settings={settings}
+              updateControls={updateControls}
+              updateSettings={updateSettings}
+              regionOfInterest={regionOfInterest}
+              setRegionOfInterest={setRegionOfInterest}
+              isInsertMode={isInsertMode}
+              isEditMode={isEditMode}
+              isAnalysisMode={isAnalysisMode}
+              toggleAnalysisMode={toggleAnalysisMode}
+              engineDot={engineDot}
+              analysisMenuOpen={analysisMenuOpen}
+              setAnalysisMenuOpen={setAnalysisMenuOpen}
+              viewMenuOpen={viewMenuOpen}
+              setViewMenuOpen={setViewMenuOpen}
+              analyzeExtra={analyzeExtra}
+              startSelectRegionOfInterest={startSelectRegionOfInterest}
+              resetCurrentAnalysis={resetCurrentAnalysis}
+              clearAnalysisCache={requestClearAnalysisCache}
+              analysisCacheSize={analysisCacheSize}
+              toggleInsertMode={toggleInsertMode}
+              selfplayToEnd={selfplayToEnd}
+              toggleContinuousAnalysis={toggleContinuousAnalysis}
+              makeAiMove={requestAiMove}
+              rotateBoard={rotateBoard}
+              toggleTeachMode={toggleTeachMode}
+              isTeachMode={isTeachMode}
+              isGameAnalysisRunning={isGameAnalysisRunning}
+              gameAnalysisType={gameAnalysisType}
+              gameAnalysisDone={gameAnalysisDone}
+              gameAnalysisTotal={gameAnalysisTotal}
+              startQuickGameAnalysis={startQuickGameAnalysis}
+              startFastGameAnalysis={startFastGameAnalysis}
+              stopGameAnalysis={stopGameAnalysis}
+              setIsGameAnalysisOpen={setIsGameAnalysisOpen}
+              setIsGameReportOpen={setIsGameReportOpen}
+              onOpenMenu={() => setMenuOpen(true)}
+              onQuickNewGame={() => void startQuickNewGame()}
+              onNewGame={() => void openNewGameWithGuard()}
+              onSaveSgf={handleSaveCurrentSgf}
+              saveTitle={saveControlLabel}
+              onSaveToLibrary={handleOpenSaveToLibraryDialog}
+              onLoadSgf={handleLoadClick}
+              onOpenSidePanel={handleOpenSidePanel}
+              onCopySgf={handleCopySgf}
+              onPasteSgf={handlePasteSgf}
+              onScanBoard={() => openPhotoBoard()}
+              onSettings={() => setIsSettingsOpen(true)}
+              onCommandPalette={() => setIsCommandPaletteOpen(true)}
+              onKeyboardHelp={() => setIsKeyboardHelpOpen(true)}
+              onAbout={() => setIsAboutOpen(true)}
+              winRateLabel={winRateLabel}
+              scoreLeadLabel={scoreLeadLabel}
+              pointsLostLabel={pointsLostLabel}
+              engineMeta={engineMeta}
+              engineMetaTitle={engineMetaTitle}
+              engineError={engineError}
+              isMobile={isMobile}
+            />
+          )}
+
+          {/* Board */}
+          <div
+            ref={boardShellRef}
+            className={['flex-1 flex flex-col justify-center ui-bg overflow-hidden relative', isMobile ? 'p-2 sm:p-3 pb-0' : 'p-4 xl:p-6'].join(' ')}
+            style={{ '--board-tool-offset-y': `${boardToolOffsetY}px` } as React.CSSProperties}
+          >
+            {notification && (
+              <NotificationToast
+                notification={notification}
+                onClose={clearNotification}
+                commandBarVisible={showAnalysisCommandBar}
+              />
+            )}
+            {/* Edit and scoring are mutually exclusive; on mobile the compact score bar
+                docks at the bottom, so hide the bottom Edit launcher while scoring. */}
+            {!(isMobile && scoringMode) && (
+              <EditToolbar isMobile={isMobile} analysisCommandBarVisible={showAnalysisCommandBar} hideIdleLauncher={isMobile} />
+            )}
+            <ManualScorePanel
+              active={scoringMode}
+              disabled={isEditMode || isInsertMode || isSelectingRegionOfInterest}
+              isCompact={isMobile}
+              hideLauncher={isMobile}
+              commandBarOffset={showAnalysisCommandBar}
+              score={manualScoreEstimate}
+              blackName={blackName}
+              whiteName={whiteName}
+              capturedBlack={capturedBlack}
+              capturedWhite={capturedWhite}
+              komi={komi}
+              deadStoneCount={manualDeadStones.size}
+              shortcutLabel={layoutShortcutLabels['toggle-scoring']}
+              scoreMode={manualScoreMode}
+              onToggle={toggleScoringMode}
+              onAutoEstimate={autoEstimateDeadStones}
+              onUseManualScore={() => setManualScoreMode('manual')}
+              canAutoEstimate={scoreEstimateSource !== null}
+              estimateSource={scoreEstimateSource}
+              onClear={clearManualDeadStones}
+              onDone={() => setScoringMode(false)}
+            />
+            <div
+              ref={analysisCommandBarRef}
+              className={analysisCommandBarSlotClass}
+            >
+              <AnalysisCommandBar
+                mode={mode}
+                isAnalysisMode={isAnalysisMode}
+                statusText={statusText}
+                engineDot={engineDot}
+                engineStatus={engineStatus}
+                engineError={engineError}
+                engineBackend={engineBackend}
+                engineModelLabel={engineModelLabel}
+                requestedBackend={settings.katagoBackend}
+                modelUrl={settings.katagoModelUrl}
+                winRate={winRate ?? null}
+                scoreLead={scoreLead ?? null}
+                pointsLost={pointsLost}
+                analysisControls={modeControls}
+                updateControls={updateControls}
+                toggleAnalysisMode={toggleAnalysisMode}
+                isGameAnalysisRunning={isGameAnalysisRunning}
+                gameAnalysisType={gameAnalysisType}
+                gameAnalysisDone={gameAnalysisDone}
+                gameAnalysisTotal={gameAnalysisTotal}
+                startFastGameAnalysis={startFastGameAnalysis}
+                stopGameAnalysis={stopGameAnalysis}
+                onOpenGameReport={() => setIsGameReportOpen(true)}
+              />
+            </div>
+            {isMobile && isAnalysisMode && !isEditMode && !scoringMode && (
+              <CandidatePvTiles
+                pinnedKey={reportHoverMove ? `${reportHoverMove.x},${reportHoverMove.y}` : null}
+                onPin={setReportHoverMove}
+              />
+            )}
+            <div
+              className={[
+                'flex-1 flex justify-center min-h-0 min-w-0',
+                // On mobile the Score (top-left) and Edit (bottom-left) launchers float
+                // over the board shell. Reserve vertical clearance so the board never
+                // grows under them and covers the corner coordinates / play area.
+                // When the Edit toolbar is expanded it becomes a taller bottom strip, and
+                // the active scoring bar docks at the bottom too — reserve extra bottom
+                // space in both cases so the whole board stays visible above them.
+                // Portrait only: in landscape the board is height-limited and centered with
+                // the launchers in the side margins, so vertical padding there would just
+                // squash/clip the board.
+                // Bias the board to the top in portrait: vertical centering left all
+                // the slack as a dead gap under the command bar while the floating
+                // Edit launcher occupied the bottom slack anyway.
+                !isMobile
+                  ? 'items-center'
+                  : isEditMode
+                    ? 'items-center portrait:items-start portrait:pt-14 portrait:pb-36'
+                    : scoringMode
+                      ? 'items-center portrait:items-start portrait:pt-14 portrait:pb-[20rem]'
+                      : 'items-center portrait:items-start portrait:py-14',
+              ].join(' ')}
+            >
+              <GoBoard
+                hoveredMove={activeHoverMove}
+                onHoverMove={setHoveredMove}
+                pvUpToMove={pvUpToMove}
+                uiMode={boardUiMode}
+                forcePvOverlay={!!reportHoverMove}
+                scoringMode={scoringMode}
+                scoreTerritory={manualScoreEstimate.territory}
+                deadStones={manualDeadStones}
+                onToggleDeadStone={toggleManualDeadStone}
+              />
+            </div>
+          </div>
+
+          {!isMobile && settings.showBoardControls && bottomBarOpen && !focusMode && (
+            <BottomControlBar
+              passTurn={passTurn}
+              navigateBack={navigateBack}
+              navigateForward={navigateForward}
+              navigateToMove={navigateToMove}
+              navigateStart={navigateStart}
+              navigateEnd={navigateEnd}
+              branchInfo={branchInfo}
+              switchBranch={switchBranch}
+              switchToBranchIndex={switchToBranchIndex}
+              findMistake={findMistake}
+              rotateBoard={rotateBoard}
+              currentPlayer={currentPlayer}
+              currentMoveNumber={currentMoveNumber}
+              totalMovesInCurrentLine={totalMovesInCurrentLine}
+              boardSize={boardSize}
+              handicap={handicap}
+              blackName={blackName}
+              whiteName={whiteName}
+              blackRank={blackRank}
+              whiteRank={whiteRank}
+              capturedBlack={capturedBlack}
+              capturedWhite={capturedWhite}
+              isInsertMode={isInsertMode}
+              passPolicyColor={passPolicyColor}
+              passPv={passPv}
+              jumpBack={jumpBack}
+              jumpForward={jumpForward}
+              isMobile={false}
+              onUndo={handleUndo}
+              onAiMove={requestAiMove}
+              onResign={handleResign}
+            />
+          )}
+
+          {!isMobile && !focusMode && (
+            <div
+              className="absolute right-3 z-30"
+              style={{ top: topBarOpen ? 'calc(var(--ui-bar-height) + 8px)' : 8 }}
+            >
+              <PanelEdgeToggle
+                side="top"
+                state={topBarOpen ? 'open' : 'closed'}
+                title={topBarOpen ? withLayoutShortcut(t('common.hideTopBar'), 'toggle-top-bar') : withLayoutShortcut(t('common.showTopBar'), 'toggle-top-bar')}
+                onClick={handleToggleTopBar}
+                className="rounded-lg border border-[var(--ui-border)]"
+              />
+            </div>
+          )}
+        </div>
+
+        {isDesktop && showSidebar && (
+          <div
+            className="hidden lg:block w-1 cursor-col-resize bg-[var(--ui-border)] hover:bg-[var(--ui-border-strong)] transition-colors"
+            onMouseDown={() => setIsResizingRight(true)}
+            onDoubleClick={handleToggleSidebar}
+          />
+        )}
+
+        <RightPanel
+          open={rightPanelOpen}
+          onClose={handleCloseRightPanel}
+          width={isDesktop ? rightPanelWidth : undefined}
+          showOnDesktop={showSidebar && !focusMode}
+          mode={mode}
+          setMode={setMode}
+          modePanels={modePanels}
+          analysisControls={modeControls}
+          updatePanels={updatePanels}
+          updateControls={updateControls}
+          rootNode={rootNode}
+          treeVersion={treeVersion}
+          isGameAnalysisRunning={isGameAnalysisRunning}
+          gameAnalysisType={gameAnalysisType}
+          gameAnalysisDone={gameAnalysisDone}
+          gameAnalysisTotal={gameAnalysisTotal}
+          startQuickGameAnalysis={startQuickGameAnalysis}
+          startFastGameAnalysis={startFastGameAnalysis}
+          stopGameAnalysis={stopGameAnalysis}
+          clearAnalysisCache={requestClearAnalysisCache}
+          analysisCacheSize={analysisCacheSize}
+          onOpenGameAnalysis={() => setIsGameAnalysisOpen(true)}
+          onOpenGameReport={() => setIsGameReportOpen(true)}
+          currentPlayer={currentPlayer}
+          onUndo={handleUndo}
+          onResign={handleResign}
+          onAiMove={requestAiMove}
+          navigateStart={navigateStart}
+          navigateEnd={navigateEnd}
+          switchBranch={switchBranch}
+          switchToBranchIndex={switchToBranchIndex}
+          undoToBranchPoint={undoToBranchPoint}
+          undoToMainBranch={undoToMainBranch}
+          makeCurrentNodeMainBranch={makeCurrentNodeMainBranch}
+          isInsertMode={isInsertMode}
+          toast={toast}
+          winRate={winRate ?? null}
+          scoreLead={scoreLead ?? null}
+          pointsLost={pointsLost}
+          engineDot={engineDot}
+          engineMeta={engineMeta}
+          engineMetaTitle={engineMetaTitle}
+          engineStatus={engineStatus}
+          engineError={engineError}
+          engineBackend={engineBackend}
+          engineModelLabel={engineModelLabel}
+          requestedBackend={settings.katagoBackend}
+          modelUrl={settings.katagoModelUrl}
+          statusText={statusText}
+          lockAiDetails={lockAiDetails}
+          currentNode={currentNode}
+          currentMoveInsight={currentMoveInsight}
+          shapeCoachEnabled={shapeCoachEnabled}
+          onToggleShapeCoach={toggleShapeCoach}
+          noteFocusRequest={noteFocusRequest}
+          isMobile={isMobile}
+          activeMobileTab={mobileTab}
+          showAnalysisSection={!isDesktop}
+        />
+
+        {isDesktop && (
+          <>
+            <div
+              className="absolute top-1/2 z-30"
+              style={
+                libraryOpen
+                  ? { left: leftPanelWidth, transform: 'translate(0, -50%)' }
+                  : { left: 0, transform: 'translate(0, -50%)' }
+              }
+            >
+              <PanelEdgeToggle
+                side="left"
+                state={libraryOpen ? 'open' : 'closed'}
+                title={libraryOpen ? withLayoutShortcut(t('layout.hidePanel'), 'toggle-library') : withLayoutShortcut(t('library.showLibrary'), 'toggle-library')}
+                onClick={handleToggleLibrary}
+              />
+            </div>
+            <div
+              className="absolute top-1/2 z-30"
+              style={
+                showSidebar
+                  ? { right: rightPanelWidth, transform: 'translate(0, -50%)' }
+                  : { right: 0, transform: 'translate(0, -50%)' }
+              }
+            >
+              <PanelEdgeToggle
+                side="right"
+                state={showSidebar ? 'open' : 'closed'}
+                title={showSidebar ? withLayoutShortcut(t('layout.hidePanel'), 'toggle-sidebar') : withLayoutShortcut(t('layout.showPanel'), 'toggle-sidebar')}
+                onClick={handleToggleSidebar}
+              />
+            </div>
+          </>
+        )}
+
+        {!isMobile && !focusMode && (
+          <>
+            {settings.showBoardControls && (
+              <div
+                className="absolute left-1/2 -translate-x-1/2 z-30"
+                style={{ bottom: bottomBarOpen ? 'calc(var(--ui-bar-height) + 28px)' : 28 }}
+              >
+                <PanelEdgeToggle
+                  side="bottom"
+                  state={bottomBarOpen ? 'open' : 'closed'}
+                  title={bottomBarOpen ? withLayoutShortcut(t('common.hideBottomControls'), 'toggle-bottom-bar') : withLayoutShortcut(t('common.showBottomControls'), 'toggle-bottom-bar')}
+                  onClick={handleToggleBottomBar}
+                />
+              </div>
+            )}
+          </>
+        )}
+
+        {isMobile && !focusMode && (
+          <div className="fixed bottom-0 left-0 right-0 z-40 flex flex-col pointer-events-none">
+            <div className="pointer-events-auto bg-[var(--ui-bar)]/95 backdrop-blur-md shadow-[0_-8px_30px_rgba(0,0,0,0.3)] border-t border-[var(--ui-border)] divide-y divide-[var(--ui-border)]">
+              {settings.showBoardControls && bottomBarOpen && mobileTab === 'board' && (
+                <div className="[&>div]:border-t-0 [&>div]:bg-transparent">
+                  <BottomControlBar
+                    passTurn={passTurn}
+                    navigateBack={navigateBack}
+                    navigateForward={navigateForward}
+                    navigateToMove={navigateToMove}
+                    navigateStart={navigateStart}
+                    navigateEnd={navigateEnd}
+                    branchInfo={branchInfo}
+                    switchBranch={switchBranch}
+                    switchToBranchIndex={switchToBranchIndex}
+                    findMistake={findMistake}
+                    rotateBoard={rotateBoard}
+                    currentPlayer={currentPlayer}
+                    currentMoveNumber={currentMoveNumber}
+                    totalMovesInCurrentLine={totalMovesInCurrentLine}
+                    boardSize={boardSize}
+                    handicap={handicap}
+                    blackName={blackName}
+                    whiteName={whiteName}
+                    blackRank={blackRank}
+                    whiteRank={whiteRank}
+                    capturedBlack={capturedBlack}
+                    capturedWhite={capturedWhite}
+                    isInsertMode={isInsertMode}
+                    passPolicyColor={passPolicyColor}
+                    passPv={passPv}
+                    jumpBack={jumpBack}
+                    jumpForward={jumpForward}
+                    isMobile={true}
+                    onUndo={handleUndo}
+                    onAiMove={requestAiMove}
+                    onResign={handleResign}
+                    unsavedChanges={currentGameDirty}
+                    autoSaveStatus={autoSaveStatus}
+                    isEditMode={isEditMode}
+                    scoringMode={scoringMode}
+                    onToggleEdit={toggleEditMode}
+                    onToggleScore={toggleScoringMode}
+                    editDisabled={scoringMode}
+                    scoreDisabled={isEditMode || isInsertMode || isSelectingRegionOfInterest}
+                    editShortcut={layoutShortcutLabels['toggle-edit-mode']}
+                    scoreShortcut={layoutShortcutLabels['toggle-scoring']}
+                  />
+                </div>
+              )}
+              <MobileTabBar
+                activeTab={mobileTab}
+                onTabChange={handleMobileTabChange}
+                commentBadge={noteCount}
+                hasControlBarAbove={settings.showBoardControls && bottomBarOpen && mobileTab === 'board'}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+      )}
+      {focusMode && (
+        <div
+          className="fixed bottom-4 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--ui-border)] bg-[var(--ui-bar)]/95 px-2 py-1 text-xs text-[var(--ui-text)] shadow-[0_8px_30px_rgba(0,0,0,0.35)] backdrop-blur-md mobile-safe-area-bottom"
+          role="toolbar"
+          aria-label={t('common.focusModeControls')}
+        >
+          <button type="button" onClick={navigateStart} className="grid h-8 w-8 place-items-center rounded-full hover:bg-[var(--ui-surface-2)]" title={t('common.firstMove')} aria-label={t('common.firstMove')}>⏮</button>
+          <button type="button" onClick={navigateBack} className="grid h-8 w-8 place-items-center rounded-full hover:bg-[var(--ui-surface-2)]" title={t('common.previousMove')} aria-label={t('common.previousMove')}>◀</button>
+          <span className="min-w-[4.5rem] px-1 text-center font-mono tabular-nums">
+            {currentMoveNumber}/{totalMovesInCurrentLine}
+          </span>
+          <button type="button" onClick={navigateForward} className="grid h-8 w-8 place-items-center rounded-full hover:bg-[var(--ui-surface-2)]" title={t('common.nextMove')} aria-label={t('common.nextMove')}>▶</button>
+          <button type="button" onClick={navigateEnd} className="grid h-8 w-8 place-items-center rounded-full hover:bg-[var(--ui-surface-2)]" title={t('common.lastMove')} aria-label={t('common.lastMove')}>⏭</button>
+          <button
+            type="button"
+            onClick={() => setFocusMode(false)}
+            className="ml-1 rounded-full border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-1.5 text-[11px] font-semibold hover:bg-[var(--ui-surface-2)]"
+            title={t('common.exitFocusModeEsc')}
+          >
+            Exit focus
+          </button>
+        </div>
+      )}
+      {pendingResignPlayer && (
+        <ResignConfirmModal
+          player={pendingResignPlayer}
+          onCancel={cancelResign}
+          onConfirm={confirmResign}
+        />
+      )}
+      {isClearAnalysisCacheConfirmOpen && (
+        <AnalysisCacheClearConfirmModal
+          count={analysisCacheSize}
+          onCancel={cancelClearAnalysisCache}
+          onConfirm={confirmClearAnalysisCache}
+        />
+      )}
+      {!isMobile && !isDesktop && (
+        <StatusBar
+          moveName={moveName}
+          moveInsight={currentMoveInsight}
+          shapeCoachEnabled={shapeCoachEnabled}
+          onToggleShapeCoach={toggleShapeCoach}
+          blackName={blackName}
+          whiteName={whiteName}
+          blackRank={blackRank}
+          whiteRank={whiteRank}
+          komi={komi}
+          boardSize={boardSize}
+          handicap={handicap}
+          moveCount={currentMoveNumber}
+          capturedBlack={capturedBlack}
+          capturedWhite={capturedWhite}
+          endResult={endResult}
+          gamepadName={gamepadStatus.connected ? gamepadStatus.name : null}
+          gamepadCount={gamepadStatus.count}
+          onGamepadNavigationDisable={handleDisableGamepadNavigation}
+          loadedFileKind={loadedLibraryFileName ? 'library' : loadedExternalFile?.kind}
+          loadedFileName={loadedLibraryFileName ?? loadedExternalFile?.name ?? null}
+          onLoadedFileRename={loadedLibraryFileName ? renameLoadedLibraryFile : undefined}
+          unsavedChanges={currentGameDirty}
+          autoSaveStatus={autoSaveStatus}
+        />
+      )}
+    </div>
+  );
+};

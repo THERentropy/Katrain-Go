@@ -266,6 +266,10 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
   const isAnalysisMode = useGameStore((state) => state.isAnalysisMode);
   const currentNode = useGameStore((state) => state.currentNode);
   const activeBranchChildIds = useGameStore((state) => state.activeBranchChildIds);
+  // Analysis results are mutated into the node in place; treeVersion bumps when
+  // analysis progresses/finalizes, so include it in memo deps below to keep the
+  // best-move / move-quality readouts fresh.
+  const treeVersion = useGameStore((state) => state.treeVersion);
   const updateSettings = useGameStore((state) => state.updateSettings);
   const [legendOpen, setLegendOpen] = React.useState(false);
   const [engineErrorCopied, setEngineErrorCopied] = React.useState(false);
@@ -320,16 +324,25 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
     setEngineErrorCopied(false);
   }, [engineError]);
   const bestMoveSummary = React.useMemo(
-    () => getCurrentNodeBestMoveSummary(currentNode),
-    [currentNode]
+    () => {
+      void treeVersion; // analysis is mutated into the node in place; treeVersion bumps on updates
+      return getCurrentNodeBestMoveSummary(currentNode);
+    },
+    [currentNode, treeVersion]
   );
   const playedMoveQuality = React.useMemo(
-    () => getPlayedMoveQuality(currentNode, pointsLost),
-    [currentNode, pointsLost]
+    () => {
+      void treeVersion;
+      return getPlayedMoveQuality(currentNode, pointsLost);
+    },
+    [currentNode, pointsLost, treeVersion]
   );
   const nextMoveQuality = React.useMemo(
-    () => getNextMoveQuality(currentNode, activeBranchChildIds),
-    [activeBranchChildIds, currentNode]
+    () => {
+      void treeVersion;
+      return getNextMoveQuality(currentNode, activeBranchChildIds);
+    },
+    [activeBranchChildIds, currentNode, treeVersion]
   );
   const applyLiveVisits = React.useCallback((visits: number) => {
     const nextVisits = clampAnalysisVisits(visits);

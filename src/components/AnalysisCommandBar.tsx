@@ -106,6 +106,11 @@ export const AnalysisCommandBar: React.FC<AnalysisCommandBarProps> = ({
   const showAnalysisBar = useGameStore((state) => state.settings.showAnalysisBar);
   const currentNode = useGameStore((state) => state.currentNode);
   const activeBranchChildIds = useGameStore((state) => state.activeBranchChildIds);
+  // Analysis results are mutated into the node in place, so the currentNode
+  // reference does not change when an analysis completes. treeVersion bumps on
+  // analysis progress/finalization; include it so memoized readouts (best move,
+  // move quality) recompute instead of staying stale.
+  const treeVersion = useGameStore((state) => state.treeVersion);
   const updateSettings = useGameStore((state) => state.updateSettings);
   const depthButtonRef = React.useRef<HTMLButtonElement>(null);
   const depthPopoverRef = React.useRef<HTMLDivElement>(null);
@@ -205,16 +210,25 @@ export const AnalysisCommandBar: React.FC<AnalysisCommandBarProps> = ({
   const territoryToggleLabel = analysisControls.analysisShowOwnership ? t('analysis.hideTerritoryOwnership') : t('analysis.showTerritoryOwnership');
   const gameReportLabel = t('analysis.openTheFullGameReport');
   const playedMoveQuality = React.useMemo(
-    () => getPlayedMoveQuality(currentNode, pointsLost),
-    [currentNode, pointsLost]
+    () => {
+      void treeVersion; // analysis is mutated into the node in place; treeVersion bumps on updates
+      return getPlayedMoveQuality(currentNode, pointsLost);
+    },
+    [currentNode, pointsLost, treeVersion]
   );
   const nextMoveQuality = React.useMemo(
-    () => getNextMoveQuality(currentNode, activeBranchChildIds),
-    [activeBranchChildIds, currentNode]
+    () => {
+      void treeVersion;
+      return getNextMoveQuality(currentNode, activeBranchChildIds);
+    },
+    [activeBranchChildIds, currentNode, treeVersion]
   );
   const bestMoveSummary = React.useMemo(
-    () => getCurrentNodeBestMoveSummary(currentNode),
-    [currentNode]
+    () => {
+      void treeVersion;
+      return getCurrentNodeBestMoveSummary(currentNode);
+    },
+    [currentNode, treeVersion]
   );
   const displayedMoveQuality = playedMoveQuality ?? nextMoveQuality;
   const moveQualityKind = playedMoveQuality ? 'played' : nextMoveQuality ? 'next' : 'quality';

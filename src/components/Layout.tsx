@@ -34,6 +34,7 @@ import { computeJapaneseManualScoreFromOwnership, formatResultScoreLead, roundTo
 import { computeManualScoreEstimate, estimateDeadStonesByPlayout, estimateDeadStonesFromOwnership, toggleDeadStoneChain } from '../utils/scoring';
 import { summarizePointsLost } from '../utils/analysisSummary';
 import { getKaTrainEvalColors } from '../utils/katrainTheme';
+import { policyHeatOrder } from '../utils/policyHeatmap';
 import { getEngineModelLabel } from '../utils/engineLabel';
 import { getEngineStatusSummary } from '../utils/engineStatusSummary';
 import { normalizeBoardSize } from '../utils/boardSize';
@@ -1202,7 +1203,9 @@ export const Layout: React.FC = () => {
 
   // PV animation
   const activeHoverMove = reportHoverMove ?? hoveredMove;
-  const boardAnalysisOverlaysActive = isAnalysisMode && isContinuousAnalysis;
+  // Overlays follow analysis mode + available data (see GoBoard.hasAnalysisOverlay);
+  // single-shot interactive analysis must show overlays just like continuous mode.
+  const boardAnalysisOverlaysActive = isAnalysisMode && !!(analysisData ?? currentNode.analysis);
   const pvOverlayEnabled = boardAnalysisOverlaysActive || !!reportHoverMove;
   const pvKey = useMemo(() => {
     const pv = activeHoverMove?.pv;
@@ -1408,9 +1411,9 @@ export const Layout: React.FC = () => {
     if (!policy) return null;
     const passPolicy = policy[boardSize * boardSize];
     if (!Number.isFinite(passPolicy)) return null;
-    const polOrder = 5 - Math.trunc(-Math.log10(Math.max(1e-9, passPolicy - 1e-9)));
-    if (polOrder < 0) return null;
-    const col = evalColors[Math.min(evalColors.length - 1, Math.max(0, polOrder))]!;
+    // Same KaTrain color mapping as the board heatmap (see GoBoard).
+    const polOrder = policyHeatOrder(passPolicy);
+    const col = evalColors[Math.min(evalColors.length - 1, polOrder)]!;
     return rgba(col, GHOST_ALPHA);
   }, [analysisData, boardAnalysisOverlaysActive, boardSize, currentNode.analysis, evalColors, settings.analysisShowPolicy]);
 

@@ -5,6 +5,7 @@ import { useGameStore } from '../store/gameStore';
 import { DEFAULT_BOARD_SIZE, type CandidateMove, type GameNode } from '../types';
 import { parseGtpMove } from '../lib/gtp';
 import { getKaTrainEvalColors } from '../utils/katrainTheme';
+import { policyHeatOrder } from '../utils/policyHeatmap';
 import { publicUrl } from '../utils/publicUrl';
 import { getBoardTheme } from '../utils/boardThemes';
 import { getHoshiPoints, normalizeBoardSize } from '../utils/boardSize';
@@ -251,7 +252,6 @@ export const GoBoard: React.FC<GoBoardProps> = ({
     moveHistory,
     analysisData,
     isAnalysisMode,
-    isContinuousAnalysis,
     currentPlayer,
     settings,
     currentNode,
@@ -280,7 +280,6 @@ export const GoBoard: React.FC<GoBoardProps> = ({
       moveHistory: state.moveHistory,
       analysisData: state.analysisData,
       isAnalysisMode: state.isAnalysisMode,
-      isContinuousAnalysis: state.isContinuousAnalysis,
       currentPlayer: state.currentPlayer,
       settings: state.settings,
       currentNode: state.currentNode,
@@ -380,7 +379,12 @@ export const GoBoard: React.FC<GoBoardProps> = ({
   );
 
   const visibleAnalysis = analysisData ?? currentNode.analysis ?? null;
-  const hasAnalysisOverlay = isAnalysisMode && isContinuousAnalysis;
+  // Board overlays (top-move hints, heatmap, eval dots, ownership, child markers)
+  // must render whenever analysis mode is on and there is analysis data for the
+  // current node. Single-shot interactive analysis (toggleAnalysisMode,
+  // analyzeExtra, teach mode) sets isAnalysisMode but leaves isContinuousAnalysis
+  // off; gating on continuous analysis made these overlays silently dead there.
+  const hasAnalysisOverlay = isAnalysisMode && !!visibleAnalysis;
   const pvOverlayEnabled = hasAnalysisOverlay || forcePvOverlay;
   const boardSize = normalizeBoardSize(board.length, DEFAULT_BOARD_SIZE);
   const hoshiPoints = useMemo(() => getHoshiPoints(boardSize), [boardSize]);
@@ -2050,7 +2054,7 @@ export const GoBoard: React.FC<GoBoardProps> = ({
         const p = policy[y * boardSize + x] ?? -1;
         if (p < 0) continue;
         const d = toDisplay(x, y);
-        const polOrder = Math.max(0, 5 + Math.trunc(Math.log10(Math.max(1e-9, p - 1e-9))));
+        const polOrder = policyHeatOrder(p);
         const col = evalColors[Math.min(evalColors.length - 1, polOrder)]!;
         const labelRaw = getPolicyLabel(x, y, p);
         const showText = p > textLb && labelRaw.length > 0;

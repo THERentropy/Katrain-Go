@@ -54,12 +54,14 @@ jobs:
 
       - name: Decode keystore
         if: ${{ env.KEYSTORE_BASE64 != '' }}
+        continue-on-error: true
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: echo "$KEYSTORE_BASE64" | base64 -d > release.keystore
 
       - name: Sign APK
         if: ${{ env.KEYSTORE_BASE64 != '' }}
+        continue-on-error: true
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -83,8 +85,10 @@ jobs:
           mkdir -p release
           if [ -f katrain-go-release.apk ]; then
             cp katrain-go-release.apk release/katrain-go-release.apk
+            echo "SIGNED APK: release/katrain-go-release.apk"
           else
             cp android/app/build/outputs/apk/release/app-release-unsigned.apk release/katrain-go-unsigned.apk
+            echo "UNSIGNED APK (keystore secrets missing or signing failed): release/katrain-go-unsigned.apk"
           fi
 
       - name: Upload APK artifact

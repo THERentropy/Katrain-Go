@@ -83,7 +83,7 @@ Requirements:
 - Android SDK installed. Create `android/local.properties` with your SDK
   location (e.g. `sdk.dir=C:/Users/<you>/AppData/Local/Android/Sdk`);
   `local.properties` is not committed.
-- JDK 17 or newer with `JAVA_HOME` set and `java` available on `PATH`.
+- JDK 21 or newer with `JAVA_HOME` set and `java` available on `PATH`.
 - Gradle 9.6.1 or newer 9.6.x available on `PATH`. The Android project uses
   Android Gradle Plugin 9.2.0.
 

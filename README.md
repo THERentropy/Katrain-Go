@@ -75,7 +75,7 @@ TensorFlow.js WASM 文件复制到 `public/tfjs/`，并确保小型 KataGo 测�
 - 已安装 Android SDK。在 `android/local.properties` 中填写 SDK 位置
   （例如 `sdk.dir=C:/Users/<you>/AppData/Local/Android/Sdk`）；
   `local.properties` 不会被提交。
-- JDK 17 或更高版本，设置 `JAVA_HOME` 且 `java` 在 `PATH` 中。
+- JDK 21 或更高版本，设置 `JAVA_HOME` 且 `java` 在 `PATH` 中。
 - `PATH` 中有 Gradle 9.6.1 或更新的 9.6.x 版本。Android 工程使用
   Android Gradle Plugin 9.2.0。
 

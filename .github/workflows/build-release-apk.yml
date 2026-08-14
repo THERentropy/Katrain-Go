@@ -1,4 +1,6 @@
 name: Build Release APK
+# v2: if-conditions read the keystore secret via job-level env (secrets are
+# not usable inside `if:` expressions); unsigned fallback when unset.
 
 on:
   push:

@@ -9,6 +9,7 @@ import { formatMoveLabel } from '../layout/ui-utils';
 import { MoveTree } from '../MoveTree';
 import { ScoreWinrateGraph } from '../ScoreWinrateGraph';
 import { NotesPanel } from '../NotesPanel';
+import { EditToolbar } from '../EditToolbar';
 import { LanguageSwitcher } from '../layout/LanguageSwitcher';
 import { getDashboardLayoutMode, type DashboardLayoutMode } from '../../utils/dashboardLayout';
 import { LIBRARY_OPEN_STORAGE_KEY } from '../../utils/layoutPreferences';
@@ -490,6 +491,7 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = (props) => {
           <span className="dot" />
           {t('common.analysis')}
                   </button>
+        <EditToolbar topbar />
         <button type="button" className="tbtn" id="wk-view-menu-btn" onClick={(e) => openPop('view', e)}>
           <Icon name="sliders" size={14} /> <span className="vlabel">{t('common.view')}</span>
         </button>

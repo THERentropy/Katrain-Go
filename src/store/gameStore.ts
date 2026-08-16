@@ -53,6 +53,7 @@ type BranchClipboardNode = {
 
 type ApplyEditToolOptions = {
   paintOnly?: boolean;
+  setupPlayer?: Player;
 };
 
 interface GameStore extends GameState {
@@ -107,7 +108,8 @@ interface GameStore extends GameState {
   toggleTeachMode: () => void;
   clearNotification: () => void;
   toggleTimerPaused: () => void;
-  playMove: (x: number, y: number, isLoad?: boolean) => void;
+  playMove: (x: number, y: number, isLoad?: boolean, playerOverride?: Player) => void;
+  playEditMove: (x: number, y: number, player?: Player) => void;
   makeAiMove: (opts?: { force?: boolean }) => void;
   undoMove: () => void; // Go back
   navigateBack: () => void;
@@ -1209,7 +1211,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
   insertAfterNodeId: null,
   insertAnchorNodeId: null,
   isEditMode: false,
-  editTool: 'setup-black',
+  editTool: 'play-alternate',
   copiedBranch: null,
   editUndoCount: 0,
   editRedoCount: 0,
@@ -1634,6 +1636,12 @@ export const useGameStore = create<GameStore>((set, get) => ({
       isSelectingRegionOfInterest: false,
     })),
 
+  playEditMove: (x, y, player) => {
+    const state = get();
+    if (!state.isEditMode) return;
+    get().playMove(x, y, false, player);
+  },
+
   clearCurrentNodeAnnotations: () =>
     set((state) => {
       const props = ensureNodeProperties(state.currentNode);
@@ -1727,13 +1735,13 @@ export const useGameStore = create<GameStore>((set, get) => ({
       const nextBoard = cloneBoard(node.gameState.board);
       const currentStone = nextBoard[y]?.[x] ?? null;
       const nextStone: Player | null =
-        tool === 'setup-black'
+        options.setupPlayer ?? (tool === 'setup-black'
           ? 'black'
           : tool === 'setup-white'
             ? 'white'
             : tool === 'setup-alternate'
               ? nextAlternateSetupStone(props, currentStone)
-              : null;
+              : null);
       if (currentStone === nextStone) return {};
       const history = pushEditHistory(state);
       nextBoard[y]![x] = nextStone;
@@ -3062,13 +3070,14 @@ export const useGameStore = create<GameStore>((set, get) => ({
       return { treeVersion: state.treeVersion + 1 };
     }),
 
-  playMove: (x: number, y: number, isLoad = false) => {
+  playMove: (x: number, y: number, isLoad = false, playerOverride?: Player) => {
     const state = get();
+    const player = playerOverride ?? state.currentPlayer;
 
     // Check if we are loading or playing normally.
     // First, check if move exists in children (Navigation)
     const existingChild = state.currentNode.children.find(child =>
-        child.move && child.move.x === x && child.move.y === y && child.move.player === state.currentPlayer
+        child.move && child.move.x === x && child.move.y === y && child.move.player === player
     );
 
     if (existingChild && !isLoad) {
@@ -3079,13 +3088,13 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
     // New Move Logic
     // Validate against the same simple-ko/no-suicide rules used by the engine presets exposed in the UI.
-    if (!isValidMove(state.board, x, y, state.currentPlayer, state.currentNode.parent?.gameState.board)) return;
+    if (!isValidMove(state.board, x, y, player, state.currentNode.parent?.gameState.board)) return;
 
-	    const tentativeBoard = state.board.map((row) => [...row]);
-	    tentativeBoard[y][x] = state.currentPlayer;
+    const tentativeBoard = state.board.map((row) => [...row]);
+    tentativeBoard[y][x] = player;
 
-	    const captured = applyCapturesInPlace(tentativeBoard, x, y, state.currentPlayer);
-	    const newBoard = tentativeBoard;
+    const captured = applyCapturesInPlace(tentativeBoard, x, y, player);
+    const newBoard = tentativeBoard;
 
 	    // Suicide check
 	    if (captured.length === 0) {
@@ -3110,11 +3119,11 @@ export const useGameStore = create<GameStore>((set, get) => ({
       }
     }
 
-    const newCapturedBlack = state.capturedBlack + (state.currentPlayer === 'white' ? captured.length : 0);
-    const newCapturedWhite = state.capturedWhite + (state.currentPlayer === 'black' ? captured.length : 0);
-    const nextPlayer: Player = state.currentPlayer === 'black' ? 'white' : 'black';
+    const newCapturedBlack = state.capturedBlack + (player === 'white' ? captured.length : 0);
+    const newCapturedWhite = state.capturedWhite + (player === 'black' ? captured.length : 0);
+    const nextPlayer: Player = player === 'black' ? 'white' : 'black';
 
-    const move: Move = { x, y, player: state.currentPlayer };
+    const move: Move = { x, y, player };
 
     const newGameState: GameState = {
         board: newBoard,
@@ -3126,9 +3135,11 @@ export const useGameStore = create<GameStore>((set, get) => ({
     };
 
     const newNode = createNode(state.currentNode, move, newGameState);
+    const history = !isLoad && state.isEditMode ? pushEditHistory(state) : {};
     state.currentNode.children.push(newNode);
 
     set({
+      ...history,
       currentNode: newNode,
       board: newGameState.board,
       currentPlayer: newGameState.currentPlayer,
@@ -4419,7 +4430,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
       insertAfterNodeId: null,
       insertAnchorNodeId: null,
       isEditMode: false,
-      editTool: 'setup-black',
+      editTool: 'play-alternate',
       isSelfplayToEnd: false,
       isAiPlaying: false,
       aiColor: null,
@@ -4472,7 +4483,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
       insertAfterNodeId: null,
       insertAnchorNodeId: null,
       isEditMode: false,
-      editTool: 'setup-black',
+      editTool: 'play-alternate',
       isSelfplayToEnd: false,
       isAiPlaying: false,
       aiColor: null,
@@ -4823,9 +4834,11 @@ export const useGameStore = create<GameStore>((set, get) => ({
       };
 
       const newNode = createNode(state.currentNode, move, newGameState);
+      const history = state.isEditMode ? pushEditHistory(state) : {};
       state.currentNode.children.push(newNode);
 
       set({
+          ...history,
           currentNode: newNode,
           currentPlayer: newGameState.currentPlayer,
           moveHistory: newGameState.moveHistory,

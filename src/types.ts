@@ -57,6 +57,7 @@ export interface AnalysisResult {
 export type RegionOfInterest = { xMin: number; xMax: number; yMin: number; yMax: number };
 
 export type EditTool =
+  | 'play-alternate'
   | 'setup-black'
   | 'setup-white'
   | 'setup-alternate'

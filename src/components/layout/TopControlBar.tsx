@@ -32,6 +32,7 @@ import type { GameSettings, RegionOfInterest } from '../../types';
 import type { AnalysisControlsState } from './types';
 import { EngineStatusBadge, IconButton } from './ui';
 import { LanguageSwitcher } from './LanguageSwitcher';
+import { EditToolbar } from '../EditToolbar';
 import { BOARD_THEME_OPTIONS, getBoardTheme } from '../../utils/boardThemes';
 import { UI_THEME_OPTIONS } from '../../utils/uiThemes';
 import { useShortcutLabels } from '../../hooks/useShortcutLabels';
@@ -784,6 +785,9 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
 
       <div className="flex items-center gap-1.5" style={{ marginLeft: "auto" }}>
         {isMobile && (
+          <EditToolbar isMobile topbar />
+        )}
+        {isMobile && (
           <button
             type="button"
             className={[
@@ -946,6 +950,9 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({
             )
           )}
         </div>
+        {!isMobile && (
+          <EditToolbar topbar />
+        )}
         {!isMobile && (
           <button
             type="button"

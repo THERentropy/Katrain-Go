@@ -31,6 +31,7 @@ export const SHORTCUTS_UPDATED_EVENT = 'web-katrain:shortcuts-updated';
 export type EditToolShortcutDefinition = ShortcutDefinition & { tool: EditTool };
 
 export const EDIT_TOOL_SHORTCUT_DEFINITIONS: EditToolShortcutDefinition[] = [
+  { id: 'edit-tool-play-alternate', category: i18n.t('common.edit'), label: i18n.t('common.alternateMove'), tool: 'play-alternate', defaultBindings: [{ key: 'y', shift: true }] },
   { id: 'edit-tool-setup-black', category: i18n.t('common.edit'), label: i18n.t('board.selectBlackSetupStone'), tool: 'setup-black', defaultBindings: [{ key: '1' }] },
   { id: 'edit-tool-setup-white', category: i18n.t('common.edit'), label: i18n.t('board.selectWhiteSetupStone'), tool: 'setup-white', defaultBindings: [{ key: '2' }] },
   { id: 'edit-tool-setup-alternate', category: i18n.t('common.edit'), label: i18n.t('board.selectAlternateSetupStones'), tool: 'setup-alternate', defaultBindings: [{ key: '3' }] },

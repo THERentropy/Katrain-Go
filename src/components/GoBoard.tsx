@@ -244,6 +244,7 @@ export const GoBoard: React.FC<GoBoardProps> = ({
   const {
     board,
     playMove,
+    playEditMove,
     isEditMode,
     editTool,
     applyEditTool,
@@ -272,6 +273,7 @@ export const GoBoard: React.FC<GoBoardProps> = ({
     (state) => ({
       board: state.board,
       playMove: state.playMove,
+      playEditMove: state.playEditMove,
       isEditMode: state.isEditMode,
       editTool: state.editTool,
       applyEditTool: state.applyEditTool,
@@ -419,6 +421,7 @@ export const GoBoard: React.FC<GoBoardProps> = ({
   const [altHeld, setAltHeld] = useState(false);
   // First click of a two-click arrow/line placement (null = waiting for start).
   const [pendingSegment, setPendingSegment] = useState<{ x: number; y: number } | null>(null);
+  const isMoveEditTool = editTool === 'play-alternate';
   const isSegmentTool = editTool === 'markup-arrow' || editTool === 'markup-line';
 
   // Reset a half-drawn segment when leaving edit mode or switching tools.
@@ -1529,7 +1532,8 @@ export const GoBoard: React.FC<GoBoardProps> = ({
       return;
     }
     if (isEditMode) {
-      applyEditTool(pt.x, pt.y);
+      if (isMoveEditTool) playEditMove(pt.x, pt.y);
+      else applyEditTool(pt.x, pt.y);
       return;
     }
     tryPlayPoint(pt);
@@ -1661,7 +1665,8 @@ export const GoBoard: React.FC<GoBoardProps> = ({
     if (isEditMode) {
       // Segment tools are handled on pointer-down (two-click); nothing to do here.
       if (isSegmentTool) return;
-      applyEditTool(pt.x, pt.y);
+      if (isMoveEditTool) playEditMove(pt.x, pt.y);
+      else applyEditTool(pt.x, pt.y);
       return;
     }
 
@@ -1675,6 +1680,15 @@ export const GoBoard: React.FC<GoBoardProps> = ({
     e.stopPropagation();
     suppressNextClickRef.current = true;
     if (scoringMode || isSelectingRegionOfInterest) return;
+    if (isEditMode && isMoveEditTool) {
+      const otherPlayer = currentPlayer === 'black' ? 'white' : 'black';
+      playEditMove(pt.x, pt.y, otherPlayer);
+      return;
+    }
+    if (isEditMode && (editTool === 'setup-black' || editTool === 'setup-white')) {
+      applyEditTool(pt.x, pt.y, { setupPlayer: editTool === 'setup-black' ? 'white' : 'black' });
+      return;
+    }
     toggleBoardPointMarkup(pt.x, pt.y);
   };
 
@@ -1684,6 +1698,14 @@ export const GoBoard: React.FC<GoBoardProps> = ({
     if (isEditMode && !scoringMode && !isSelectingRegionOfInterest) {
       const pt = eventToInternal(e);
       if (!pt) return;
+      if (isMoveEditTool) {
+        e.preventDefault();
+        e.stopPropagation();
+        suppressNextClickRef.current = true;
+        setCursorPt(pt);
+        playEditMove(pt.x, pt.y);
+        return;
+      }
       // Arrow/line tools are two-click: first press sets the start, second commits.
       if (isSegmentTool) {
         e.preventDefault();

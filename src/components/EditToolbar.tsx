@@ -65,14 +65,36 @@ const toolButtonClass = (active: boolean) =>
       : 'bg-[var(--ui-surface)] border-[var(--ui-border)] text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)] hover:text-[var(--ui-text)]',
   ].join(' ');
 
-export const EditToolbar: React.FC<{ isMobile?: boolean; analysisCommandBarVisible?: boolean; docked?: boolean; hideIdleLauncher?: boolean }> = ({
+const topbarToolButtonClass = (active: boolean) =>
+  [
+    'h-9 w-9 shrink-0 rounded-md border inline-flex items-center justify-center text-sm transition-colors touch-manipulation',
+    active
+      ? 'bg-[var(--ui-accent-soft)] border-[var(--ui-accent)] text-[var(--ui-accent)] shadow-sm shadow-black/20'
+      : 'bg-[var(--ui-surface)] border-[var(--ui-border)] text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)] hover:text-[var(--ui-text)]',
+  ].join(' ');
+
+export const EditToolbar: React.FC<{
+  isMobile?: boolean;
+  analysisCommandBarVisible?: boolean;
+  docked?: boolean;
+  hideIdleLauncher?: boolean;
+  topbar?: boolean;
+}> = ({
   isMobile = false,
   analysisCommandBarVisible = false,
   docked = false,
   hideIdleLauncher = false,
+  topbar = false,
 }) => {
   const { t } = useTranslation();
   const toolGroups: Array<{ id: string; title: string; items: EditToolItem[] }> = [
+    {
+      id: 'moves',
+      title: t('common.moveEditing'),
+      items: [
+        { tool: 'play-alternate', label: t('common.alternateMove'), title: t('common.alternateMoveTool'), icon: <FaExchangeAlt /> },
+      ],
+    },
     {
       id: 'setup',
       title: t('common.setup'),
@@ -84,7 +106,7 @@ export const EditToolbar: React.FC<{ isMobile?: boolean; analysisCommandBarVisib
           title: t('common.setupWhiteStone'),
           icon: <FaRegCircle className="drop-shadow-sm" />,
         },
-        { tool: 'setup-alternate', label: t('common.alternate'), title: t('common.alternateSetupStones'), icon: <FaExchangeAlt /> },
+        { tool: 'setup-alternate', label: t('common.cycleSetupStones'), title: t('common.alternateSetupStones'), icon: <FaExchangeAlt /> },
         { tool: 'setup-erase', label: t('common.erase'), title: t('common.eraseSetupStone'), icon: <FaEraser /> },
       ],
     },
@@ -215,6 +237,82 @@ export const EditToolbar: React.FC<{ isMobile?: boolean; analysisCommandBarVisib
   const redoEditLabel = editRedoCount > 0 ? t('common.redoEdit', { count: editRedoCount }) : t('common.noEditToRedo');
   const clearNodeAnnotationsLabel = t('common.clearNodeAnnotations');
   void treeVersion;
+
+  if (topbar) {
+    return (
+      <div data-edit-toolbar-topbar className="relative flex min-w-0 max-w-full items-center">
+        {!isEditMode ? (
+          <button
+            type="button"
+            onClick={toggleEditMode}
+            className="ui-control flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-text-muted)] transition-colors hover:bg-[var(--ui-surface-2)] hover:text-[var(--ui-text)]"
+            title={openEditToolsLabel}
+            aria-label={openEditToolsLabel}
+          >
+            <FaEdit className="text-[var(--ui-accent)]" />
+          </button>
+        ) : (
+          <div className="flex min-w-0 max-w-[70vw] items-center gap-1 overflow-x-auto py-0.5 pr-0.5 md:max-w-[720px]">
+            {toolGroups.map((group, groupIndex) => (
+              <React.Fragment key={group.id}>
+                {groupIndex > 0 && <span className="mx-0.5 h-6 w-px shrink-0 bg-[var(--ui-border)]" aria-hidden="true" />}
+                {group.items.map((item) => {
+                  const shortcutId = EDIT_TOOL_SHORTCUT_ID_BY_TOOL[item.tool] as EditToolbarShortcutId;
+                  const shortcutLabel = shortcutLabels[shortcutId];
+                  const title = shortcutLabel === '已禁用' ? item.title : `${item.title} (${shortcutLabel})`;
+                  return (
+                    <button
+                      key={item.tool}
+                      type="button"
+                      className={topbarToolButtonClass(editTool === item.tool)}
+                      onClick={() => setEditTool(item.tool)}
+                      title={title}
+                      aria-label={title}
+                      aria-pressed={editTool === item.tool}
+                    >
+                      <span className={item.tool === 'setup-black' ? 'text-black' : item.tool === 'setup-white' ? 'text-white' : ''}>
+                        {item.icon}
+                      </span>
+                    </button>
+                  );
+                })}
+              </React.Fragment>
+            ))}
+            <span className="mx-0.5 h-6 w-px shrink-0 bg-[var(--ui-border)]" aria-hidden="true" />
+            <button
+              type="button"
+              className={[topbarToolButtonClass(false), editUndoCount === 0 ? 'cursor-not-allowed opacity-40' : ''].join(' ')}
+              onClick={undoEdit}
+              disabled={editUndoCount === 0}
+              title={undoEditLabel}
+              aria-label={undoEditLabel}
+            >
+              <FaUndo />
+            </button>
+            <button
+              type="button"
+              className={[topbarToolButtonClass(false), editRedoCount === 0 ? 'cursor-not-allowed opacity-40' : ''].join(' ')}
+              onClick={redoEdit}
+              disabled={editRedoCount === 0}
+              title={redoEditLabel}
+              aria-label={redoEditLabel}
+            >
+              <FaRedo />
+            </button>
+            <button
+              type="button"
+              className={topbarToolButtonClass(false)}
+              onClick={toggleEditMode}
+              title={closeEditToolsLabel}
+              aria-label={closeEditToolsLabel}
+            >
+              <FaTimes size={12} />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   // On mobile the panel floats over the board, so a tall stacked layout would hide
   // most of the board. Use a short horizontal-scrolling strip instead; desktop keeps

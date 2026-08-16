@@ -804,4 +804,48 @@ describe('GameStore loadGame', () => {
         expect(state.rootNode.properties?.AB).toEqual(['dd']);
         expect(state.rootNode.children).toHaveLength(0);
     });
+
+    it('records alternating edit moves as B/W nodes and supports edit undo', () => {
+        const store = useGameStore.getState();
+        store.resetGame();
+        store.setEditTool('play-alternate');
+
+        store.playEditMove(3, 3);
+        store.playEditMove(4, 4);
+
+        let state = useGameStore.getState();
+        const first = state.rootNode.children[0];
+        const second = first?.children[0];
+        expect(first?.move).toEqual({ x: 3, y: 3, player: 'black' });
+        expect(second?.move).toEqual({ x: 4, y: 4, player: 'white' });
+        expect(generateSgfFromTree(state.rootNode)).toContain(';B[dd];W[ee]');
+
+        store.undoEdit();
+        expect(useGameStore.getState().currentNode.id).toBe(first?.id);
+        store.undoEdit();
+        state = useGameStore.getState();
+        expect(state.currentNode).toBe(state.rootNode);
+        expect(state.rootNode.children).toHaveLength(0);
+    });
+
+    it('uses MultiGo-style right-click color swaps for setup stones and round-trips AB/AW', () => {
+        const store = useGameStore.getState();
+        store.resetGame();
+
+        store.setEditTool('setup-black');
+        store.applyEditTool(0, 0);
+        store.applyEditTool(1, 0, { setupPlayer: 'white' });
+        store.setEditTool('setup-white');
+        store.applyEditTool(2, 0);
+        store.applyEditTool(3, 0, { setupPlayer: 'black' });
+
+        const state = useGameStore.getState();
+        const sgf = generateSgfFromTree(state.rootNode);
+        expect(sgf).toContain('AB[aa][da]');
+        expect(sgf).toContain('AW[ba][ca]');
+
+        store.loadGame(parseSgf(sgf));
+        const loaded = useGameStore.getState();
+        expect(loaded.rootNode.gameState.board[0]).toEqual(['black', 'white', 'white', 'black', ...Array(15).fill(null)]);
+    });
 });

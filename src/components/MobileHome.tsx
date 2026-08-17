@@ -127,7 +127,7 @@ export const MobileHome: React.FC<MobileHomeProps> = ({
         <header className="ui-bar border-b border-[var(--ui-border)] px-3 py-2">
           <div className="flex min-h-11 items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
-              <div className="truncate text-base font-bold text-[var(--ui-text)]">web-KaTrain</div>
+              <div className="truncate text-base font-bold text-[var(--ui-text)]">Katrain Go</div>
               <div className="truncate text-xs ui-text-muted">
                 {blackName} vs {whiteName}
               </div>

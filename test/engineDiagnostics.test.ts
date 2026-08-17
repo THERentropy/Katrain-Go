@@ -11,7 +11,7 @@ describe('engine diagnostics', () => {
       modelUrl: '/models/katago-small.bin.gz',
       error: 'Failed to fetch model: 404 Not Found',
     })).toBe([
-      'Web KaTrain 引擎错误',
+      'Katrain Go 引擎错误',
       'Status: error',
       'Requested backend: webgpu',
       'Active backend: wasm',

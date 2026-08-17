@@ -1,7 +1,7 @@
 import React from 'react';
 import { FaBug, FaExternalLinkAlt, FaGithub, FaTimes } from 'react-icons/fa';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
-import { APP_COMMIT_URL, APP_INFO, APP_ISSUE_REPORT_URL, APP_REPOSITORY_URL } from '../utils/appInfo';
+import { APP_COMMIT_URL, APP_INFO, APP_ISSUE_REPORT_URL, APP_REPOSITORY_LABEL, APP_REPOSITORY_URL } from '../utils/appInfo';
 
 interface AboutDialogProps {
   onClose: () => void;
@@ -52,7 +52,7 @@ export const AboutDialog: React.FC<AboutDialogProps> = ({ onClose }) => {
         <div className="ui-bar flex items-start justify-between gap-3 border-b border-[var(--ui-border)] px-4 py-4">
           <div className="min-w-0">
             <h2 id="about-title" className="text-lg font-semibold text-[var(--ui-text)]">
-              web-KaTrain
+              Katrain Go
             </h2>
             <p className="mt-1 text-sm ui-text-muted">浏览器围棋复盘、训练与 KataGo 分析。</p>
           </div>
@@ -78,7 +78,7 @@ export const AboutDialog: React.FC<AboutDialogProps> = ({ onClose }) => {
             </AboutRow>
             <AboutRow label="构建日期">{buildDate}</AboutRow>
             <AboutRow label="代码仓库">
-              <AboutLink href={APP_REPOSITORY_URL}>Sir-Teo/web-katrain</AboutLink>
+              <AboutLink href={APP_REPOSITORY_URL}>{APP_REPOSITORY_LABEL}</AboutLink>
             </AboutRow>
           </div>
 

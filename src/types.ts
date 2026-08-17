@@ -113,6 +113,7 @@ export interface GameSettings {
   showMoveNumbers: boolean;
   showBoardControls: boolean;
   showAnalysisBar: boolean;
+  editKeepLastMoveAsFirstBranch: boolean;
   noteFontScale: number; // Font-size multiplier for the notes panel preview/editor (A- / A+).
   fuzzyStonePlacement: boolean;
   showNextMovePreview: boolean;
@@ -133,7 +134,7 @@ export interface GameSettings {
   loadSgfRewind: boolean; // KaTrain general/load_sgf_rewind
   loadSgfFastAnalysis: boolean; // KaTrain general/load_fast_analysis
   animPvTimeSeconds: number; // KaTrain general/anim_pv_time
-  gameRules: GameRules; // KataGo rules preset (KaTrain default: japanese)
+  gameRules: GameRules; // KataGo rules preset (Katrain Go default: chinese)
   trainerLowVisits: number; // KaTrain trainer/low_visits
   trainerTheme: 'theme:normal' | 'theme:red-green-colourblind'; // KaTrain trainer/theme
   trainerEvalThresholds: number[]; // KaTrain trainer/eval_thresholds

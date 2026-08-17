@@ -13,7 +13,7 @@ describe('DesktopDashboard', () => {
     expect(source).toContain('rel="noopener noreferrer"');
     expect(source).toContain('<Icon name="bug" />');
     expect(icons).toContain('bug:');
-    expect(APP_ISSUE_REPORT_URL).toBe('https://github.com/Sir-Teo/web-katrain/issues/new/choose');
+    expect(APP_ISSUE_REPORT_URL).toBe('https://github.com/THERentropy/Katrain-Go/issues/new/choose');
   });
 
   it('keeps the language switcher on the wide desktop dashboard header', () => {

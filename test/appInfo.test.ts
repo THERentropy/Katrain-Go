@@ -3,9 +3,9 @@ import { buildCommitUrl } from '../src/utils/appInfo';
 
 describe('app info', () => {
   it('builds GitHub commit URLs for real commit hashes', () => {
-    expect(buildCommitUrl('abcdef1')).toBe('https://github.com/Sir-Teo/web-katrain/commit/abcdef1');
+    expect(buildCommitUrl('abcdef1')).toBe('https://github.com/THERentropy/Katrain-Go/commit/abcdef1');
     expect(buildCommitUrl('1234567890abcdef1234567890abcdef12345678')).toBe(
-      'https://github.com/Sir-Teo/web-katrain/commit/1234567890abcdef1234567890abcdef12345678'
+      'https://github.com/THERentropy/Katrain-Go/commit/1234567890abcdef1234567890abcdef12345678'
     );
   });
 

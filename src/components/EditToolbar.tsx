@@ -2,6 +2,10 @@ import React from 'react';
 import {
   FaArrowLeft,
   FaArrowRight,
+  FaChevronDown,
+  FaChevronLeft,
+  FaChevronRight,
+  FaChevronUp,
   FaCaretUp,
   FaCircle,
   FaCopy,
@@ -29,6 +33,8 @@ import { useShortcutLabels } from '../hooks/useShortcutLabels';
 import { EDIT_TOOL_SHORTCUT_ID_BY_TOOL, EDIT_TOOL_SHORTCUT_IDS } from '../utils/shortcuts';
 import type { EditTool } from '../types';
 import { useTranslation } from 'react-i18next';
+import { getBranchInfo, getCurrentLineMoveCount, getCurrentLineMoveNumber } from '../utils/branchNavigation';
+import { parseIntegerDraft } from '../utils/numberDraft';
 
 type EditToolItem = {
   tool: EditTool;
@@ -146,6 +152,8 @@ export const EditToolbar: React.FC<{
     editTool,
     currentNode,
     copiedBranch,
+    activeBranchChildIds,
+    settings,
     editUndoCount,
     editRedoCount,
     treeVersion,
@@ -162,12 +170,21 @@ export const EditToolbar: React.FC<{
     redoEdit,
     copyCurrentBranch,
     pasteCopiedBranch,
+    navigateBack,
+    navigateForward,
+    navigateToMove,
+    switchBranch,
+    switchToBranchIndex,
+    updateSettings,
+    makeCurrentMoveFirst,
   } = useGameStore(
     (state) => ({
       isEditMode: state.isEditMode,
       editTool: state.editTool,
       currentNode: state.currentNode,
       copiedBranch: state.copiedBranch,
+      activeBranchChildIds: state.activeBranchChildIds,
+      settings: state.settings,
       editUndoCount: state.editUndoCount,
       editRedoCount: state.editRedoCount,
       treeVersion: state.treeVersion,
@@ -184,6 +201,13 @@ export const EditToolbar: React.FC<{
       redoEdit: state.redoEdit,
       copyCurrentBranch: state.copyCurrentBranch,
       pasteCopiedBranch: state.pasteCopiedBranch,
+      navigateBack: state.navigateBack,
+      navigateForward: state.navigateForward,
+      navigateToMove: state.navigateToMove,
+      switchBranch: state.switchBranch,
+      switchToBranchIndex: state.switchToBranchIndex,
+      updateSettings: state.updateSettings,
+      makeCurrentMoveFirst: state.makeCurrentMoveFirst,
     }),
     shallow
   );
@@ -236,11 +260,126 @@ export const EditToolbar: React.FC<{
   const undoEditLabel = editUndoCount > 0 ? t('common.undoLastEdit', { count: editUndoCount }) : t('common.noEditToUndo');
   const redoEditLabel = editRedoCount > 0 ? t('common.redoEdit', { count: editRedoCount }) : t('common.noEditToRedo');
   const clearNodeAnnotationsLabel = t('common.clearNodeAnnotations');
-  void treeVersion;
+  const branchInfo = React.useMemo(() => {
+    void treeVersion;
+    return getBranchInfo(currentNode);
+  }, [currentNode, treeVersion]);
+  const currentMoveNumber = React.useMemo(() => {
+    void treeVersion;
+    return getCurrentLineMoveNumber(currentNode);
+  }, [currentNode, treeVersion]);
+  const totalMovesInCurrentLine = React.useMemo(() => {
+    void treeVersion;
+    return getCurrentLineMoveCount(currentNode, activeBranchChildIds);
+  }, [activeBranchChildIds, currentNode, treeVersion]);
+  const [navigationOpen, setNavigationOpen] = React.useState(false);
+  const [moveNumberDraft, setMoveNumberDraft] = React.useState(String(currentMoveNumber));
+  const [branchIndexDraft, setBranchIndexDraft] = React.useState(
+    branchInfo.currentIndex > 0 ? String(branchInfo.currentIndex) : ''
+  );
+  const navigationPopoverRef = React.useRef<HTMLDivElement>(null);
+  const skipMoveNumberBlurCommit = React.useRef(false);
+  const skipBranchIndexBlurCommit = React.useRef(false);
+
+  React.useEffect(() => {
+    setMoveNumberDraft(String(currentMoveNumber));
+  }, [currentMoveNumber]);
+
+  React.useEffect(() => {
+    setBranchIndexDraft(branchInfo.currentIndex > 0 ? String(branchInfo.currentIndex) : '');
+  }, [branchInfo.currentIndex]);
+
+  React.useEffect(() => {
+    if (!navigationOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && navigationPopoverRef.current?.contains(target)) return;
+      setNavigationOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setNavigationOpen(false);
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [navigationOpen]);
+
+  const commitMoveNumber = () => {
+    const parsed = parseIntegerDraft(moveNumberDraft);
+    if (parsed == null) {
+      setMoveNumberDraft(String(currentMoveNumber));
+      return;
+    }
+    navigateToMove(Math.max(0, Math.min(parsed, totalMovesInCurrentLine)));
+  };
+
+  const commitBranchIndex = () => {
+    const parsed = parseIntegerDraft(branchIndexDraft);
+    if (parsed == null || !branchInfo.hasBranches) {
+      setBranchIndexDraft(branchInfo.currentIndex > 0 ? String(branchInfo.currentIndex) : '');
+      return;
+    }
+    switchToBranchIndex(Math.max(1, Math.min(parsed, branchInfo.totalBranches)));
+  };
+
+  const handleNumberInputKeyDown = (
+    event: React.KeyboardEvent<HTMLInputElement>,
+    cancel: () => void,
+    skipBlurCommit: React.MutableRefObject<boolean>,
+  ) => {
+    event.stopPropagation();
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      event.currentTarget.blur();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      skipBlurCommit.current = true;
+      cancel();
+      event.currentTarget.blur();
+    }
+  };
+
+  const handleMoveNumberBlur = () => {
+    if (skipMoveNumberBlurCommit.current) {
+      skipMoveNumberBlurCommit.current = false;
+      return;
+    }
+    commitMoveNumber();
+  };
+
+  const handleBranchIndexBlur = () => {
+    if (skipBranchIndexBlurCommit.current) {
+      skipBranchIndexBlurCommit.current = false;
+      return;
+    }
+    commitBranchIndex();
+  };
+
+  const cancelMoveNumber = () => setMoveNumberDraft(String(currentMoveNumber));
+  const cancelBranchIndex = () => setBranchIndexDraft(branchInfo.currentIndex > 0 ? String(branchInfo.currentIndex) : '');
+
+  const moveStatusLabel = t('common.moveOf', {
+    current: currentMoveNumber,
+    total: totalMovesInCurrentLine,
+  });
+  const branchStatusLabel = branchInfo.hasBranches
+    ? t('common.branchOf', { current: branchInfo.currentIndex, total: branchInfo.totalBranches })
+    : null;
+  const navigationLabel = branchStatusLabel ? `${moveStatusLabel} · ${branchStatusLabel}` : moveStatusLabel;
+  const keepLastMoveLabel = t('common.keepLastEditMoveAsFirstBranch');
+  const keepLastMoveHint = t('common.keepLastEditMoveAsFirstBranchHint');
+  const makeCurrentMoveFirstLabel = t('common.setCurrentMoveAsFirst');
 
   if (topbar) {
     return (
-      <div data-edit-toolbar-topbar className="relative flex min-w-0 max-w-full items-center">
+      <div
+        data-edit-toolbar-topbar
+        data-edit-toolbar-active={isEditMode ? 'true' : 'false'}
+        className="edit-toolbar-topbar relative flex min-w-0 max-w-full items-center"
+      >
         {!isEditMode ? (
           <button
             type="button"
@@ -252,7 +391,8 @@ export const EditToolbar: React.FC<{
             <FaEdit className="text-[var(--ui-accent)]" />
           </button>
         ) : (
-          <div className="flex min-w-0 max-w-[70vw] items-center gap-1 overflow-x-auto py-0.5 pr-0.5 md:max-w-[720px]">
+          <div className="edit-toolbar-topbar-content flex min-w-0 max-w-full flex-1 items-center gap-1">
+            <div className="edit-toolbar-topbar-tools flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5 pr-0.5">
             {toolGroups.map((group, groupIndex) => (
               <React.Fragment key={group.id}>
                 {groupIndex > 0 && <span className="mx-0.5 h-6 w-px shrink-0 bg-[var(--ui-border)]" aria-hidden="true" />}
@@ -299,9 +439,167 @@ export const EditToolbar: React.FC<{
             >
               <FaRedo />
             </button>
+            </div>
+            <div ref={navigationPopoverRef} className="edit-toolbar-topbar-navigation relative shrink-0">
+              <button
+                type="button"
+                className="inline-flex h-9 min-w-0 max-w-none items-center justify-center gap-1 rounded-md border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2 text-[11px] font-semibold text-[var(--ui-text)] transition-colors hover:bg-[var(--ui-surface-2)]"
+                onClick={() => setNavigationOpen((open) => !open)}
+                title={navigationLabel}
+                aria-label={navigationLabel}
+                aria-haspopup="dialog"
+                aria-expanded={navigationOpen}
+              >
+                <span className="truncate">{navigationLabel}</span>
+              </button>
+              {navigationOpen && (
+                <div
+                  className="absolute right-0 top-[calc(100%+0.5rem)] z-[80] w-[min(22rem,calc(100vw-1rem))] rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] p-3 text-[var(--ui-text)] shadow-2xl"
+                  role="dialog"
+                  aria-label={navigationLabel}
+                >
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ui-text-muted)]">
+                      {t('common.currentLine')}
+                    </span>
+                    <span className="font-mono text-[11px] text-[var(--ui-text-faint)]">{navigationLabel}</span>
+                  </div>
+
+                  <div className="grid grid-cols-[2rem_1fr_2rem] items-center gap-2">
+                    <button
+                      type="button"
+                      className="h-9 w-9 rounded-md border border-[var(--ui-border)] text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)] disabled:cursor-not-allowed disabled:opacity-35"
+                      onClick={navigateBack}
+                      disabled={currentMoveNumber <= 0}
+                      title={t('common.back')}
+                      aria-label={t('common.back')}
+                    >
+                      <FaChevronLeft className="mx-auto" />
+                    </button>
+                    <label className="flex h-9 items-center justify-center gap-2 rounded-md border border-[var(--ui-border)] bg-[var(--ui-surface-2)] px-2 text-xs">
+                      <span className="text-[var(--ui-text-faint)]">{t('common.move')}</span>
+                      <input
+                        type="number"
+                        value={moveNumberDraft}
+                        onChange={(event) => setMoveNumberDraft(event.target.value)}
+                        onKeyDown={(event) => handleNumberInputKeyDown(event, cancelMoveNumber, skipMoveNumberBlurCommit)}
+                        onBlur={handleMoveNumberBlur}
+                        onFocus={(event) => event.currentTarget.select()}
+                        inputMode="numeric"
+                        min={0}
+                        max={totalMovesInCurrentLine}
+                        aria-label={t('board.setMoveNumber')}
+                        className="w-10 bg-transparent p-0 text-right font-mono text-[var(--ui-text)] outline-none"
+                      />
+                      <span className="font-mono text-[var(--ui-text-faint)]">/{totalMovesInCurrentLine}</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="h-9 w-9 rounded-md border border-[var(--ui-border)] text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)] disabled:cursor-not-allowed disabled:opacity-35"
+                      onClick={navigateForward}
+                      disabled={currentMoveNumber >= totalMovesInCurrentLine}
+                      title={t('common.forward')}
+                      aria-label={t('common.forward')}
+                    >
+                      <FaChevronRight className="mx-auto" />
+                    </button>
+                  </div>
+
+                  {branchInfo.hasBranches && (
+                    <div className="mt-2 grid grid-cols-[2rem_1fr_2rem] items-center gap-2">
+                      <button
+                        type="button"
+                        className="h-9 w-9 rounded-md border border-[var(--ui-border)] text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)]"
+                        onClick={() => switchBranch(-1)}
+                        title={t('board.previousBranch')}
+                        aria-label={t('board.previousBranch')}
+                      >
+                        <FaChevronUp className="mx-auto" />
+                      </button>
+                      <label className="flex h-9 items-center justify-center gap-2 rounded-md border border-[var(--ui-border)] bg-[var(--ui-surface-2)] px-2 text-xs">
+                        <span className="text-[var(--ui-text-faint)]">{t('common.branch')}</span>
+                        <input
+                          type="number"
+                          value={branchIndexDraft}
+                          onChange={(event) => setBranchIndexDraft(event.target.value)}
+                          onKeyDown={(event) => handleNumberInputKeyDown(event, cancelBranchIndex, skipBranchIndexBlurCommit)}
+                          onBlur={handleBranchIndexBlur}
+                          onFocus={(event) => event.currentTarget.select()}
+                          inputMode="numeric"
+                          min={1}
+                          max={branchInfo.totalBranches}
+                          aria-label={t('board.branchNumber')}
+                          className="w-10 bg-transparent p-0 text-right font-mono text-[var(--ui-text)] outline-none"
+                        />
+                        <span className="font-mono text-[var(--ui-text-faint)]">/{branchInfo.totalBranches}</span>
+                      </label>
+                      <button
+                        type="button"
+                        className="h-9 w-9 rounded-md border border-[var(--ui-border)] text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)]"
+                        onClick={() => switchBranch(1)}
+                        title={t('board.nextBranch')}
+                        aria-label={t('board.nextBranch')}
+                      >
+                        <FaChevronDown className="mx-auto" />
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="mt-2 flex items-center gap-2">
+                    <button
+                      type="button"
+                      className="inline-flex h-9 flex-1 items-center justify-center gap-2 rounded-md border border-[var(--ui-border)] px-2 text-xs text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)] disabled:cursor-not-allowed disabled:opacity-40"
+                      onClick={makeCurrentNodeMainBranch}
+                      disabled={!canEditBranch}
+                      title={makeMainBranchLabel}
+                      aria-label={makeMainBranchLabel}
+                    >
+                      <FaStar />
+                      <span>{t('common.main')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.editKeepLastMoveAsFirstBranch}
+                      className="group inline-flex min-h-9 flex-1 items-center justify-between gap-2 rounded-md border border-[var(--ui-border)] px-2 text-left text-[11px] hover:bg-[var(--ui-surface-2)]"
+                      onClick={() => updateSettings({ editKeepLastMoveAsFirstBranch: !settings.editKeepLastMoveAsFirstBranch })}
+                      title={keepLastMoveHint}
+                    >
+                      <span className="min-w-0 truncate">{keepLastMoveLabel}</span>
+                      <span
+                        className={[
+                          'relative h-4 w-7 shrink-0 rounded-full transition-colors',
+                          settings.editKeepLastMoveAsFirstBranch ? 'bg-[var(--ui-accent)]' : 'bg-[var(--ui-border)]',
+                        ].join(' ')}
+                        aria-hidden="true"
+                      >
+                        <span
+                          className={[
+                            'absolute top-0.5 h-3 w-3 rounded-full bg-white transition-transform',
+                            settings.editKeepLastMoveAsFirstBranch ? 'translate-x-3.5' : 'translate-x-0.5',
+                          ].join(' ')}
+                        />
+                      </span>
+                    </button>
+                  </div>
+                  <div className="mt-2 text-[10px] leading-4 text-[var(--ui-text-faint)]">{keepLastMoveHint}</div>
+                  <button
+                    type="button"
+                    className="mt-2 inline-flex min-h-9 w-full items-center justify-center gap-2 rounded-md border border-[var(--ui-border)] px-2 text-xs text-[var(--ui-text-muted)] hover:bg-[var(--ui-surface-2)] disabled:cursor-not-allowed disabled:opacity-40"
+                    onClick={makeCurrentMoveFirst}
+                    disabled={!canEditBranch}
+                    title={makeCurrentMoveFirstLabel}
+                    aria-label={makeCurrentMoveFirstLabel}
+                  >
+                    <FaArrowLeft />
+                    <span>{makeCurrentMoveFirstLabel}</span>
+                  </button>
+                </div>
+              )}
+            </div>
             <button
               type="button"
-              className={topbarToolButtonClass(false)}
+              className={[topbarToolButtonClass(false), 'edit-toolbar-topbar-close'].join(' ')}
               onClick={toggleEditMode}
               title={closeEditToolsLabel}
               aria-label={closeEditToolsLabel}

@@ -223,7 +223,7 @@ const ZH_EXACT: Record<string, string> = {
   Spanish: '西班牙语',
   Ukrainian: '乌克兰语',
   // Settings, menus, and dialogs
-  'About Web KaTrain': '关于 Web KaTrain',
+  'About Web KaTrain': '关于 Katrain Go',
   'Active browser upload': '当前浏览器上传',
   'Adam (b28)': 'Adam（b28）',
   'AI/Engine': 'AI/引擎',
@@ -578,7 +578,7 @@ const ZH_EXACT: Record<string, string> = {
 };
 
 const ZH_PHRASES: Array<[RegExp, string]> = [
-  [/\bAbout Web KaTrain\b/g, '关于 Web KaTrain'],
+  [/\bAbout Web KaTrain\b/g, '关于 Katrain Go'],
   [/\bAI\/Engine\b/g, 'AI/引擎'],
   [/\bAnalysis Overlays\b/g, '分析覆盖层'],
   [/\bQuick New Game\b/g, '快速新局'],

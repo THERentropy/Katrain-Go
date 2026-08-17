@@ -7,7 +7,7 @@ import { CandidatePvTiles } from './CandidatePvTiles';
 import { EditToolbar } from './EditToolbar';
 import { ManualScorePanel } from './ManualScorePanel';
 import type { GameInfoValues, AiConfigValues, TimerConfigValues } from './NewGameModal';
-import { downloadSgfFromTree, formatSgfDate, generateSgfFromTree, getImportedSgfNameFromProperties, parseSgf, type KaTrainSgfExportOptions } from '../utils/sgf';
+import { downloadSgfFromTree, formatSgfDate, generateSgfFromTree, getImportedSgfNameFromProperties, getSgfDownloadFilename, parseSgf, type KaTrainSgfExportOptions } from '../utils/sgf';
 import { copyBoardImage, downloadBoardImage } from '../utils/boardImageExport';
 import { buildShareUrl, decodeSgfFromFragment, MAX_SHARE_URL_LENGTH } from '../utils/shareLink';
 import { pickSharedImportText, readSharedFromQuery } from '../utils/pwaOpen';
@@ -57,6 +57,7 @@ import {
 } from '../utils/modelUpload';
 import { cancelAnimationFrameSafe, getAnimationNow, requestAnimationFrameSafe, type AnimationFrameHandle } from '../utils/animationFrame';
 import { getAppLocaleHtmlLang } from '../utils/locales';
+import { isAndroidFileSaverAvailable, saveTextToAndroidDownloads } from '../native/androidFileSaver';
 import i18n from '../i18n';
 
 // Layout components
@@ -123,6 +124,7 @@ const NewGameModal = lazy(() => import('./NewGameModal').then((module) => ({ def
 const PhotoBoardModal = lazy(() => import('./PhotoBoardModal').then((module) => ({ default: module.PhotoBoardModal })));
 const PasteSgfModal = lazy(() => import('./PasteSgfModal').then((module) => ({ default: module.PasteSgfModal })));
 const SaveToLibraryDialog = lazy(() => import('./SaveToLibraryDialog').then((module) => ({ default: module.SaveToLibraryDialog })));
+const SaveSgfDialog = lazy(() => import('./SaveSgfDialog').then((module) => ({ default: module.SaveSgfDialog })));
 const ScoreQuizModal = lazy(() => import('./ScoreQuizModal').then((module) => ({ default: module.ScoreQuizModal })));
 const TournamentModal = lazy(() => import('./TournamentModal').then((module) => ({ default: module.TournamentModal })));
 const ProGamesModal = lazy(() => import('./ProGamesModal').then((module) => ({ default: module.ProGamesModal })));
@@ -149,6 +151,10 @@ type SaveToLibraryDialogState = {
   initialName: string;
   initialFolderId: string | null;
   folderOptions: LibraryFolderOption[];
+};
+type SaveSgfDialogState = {
+  sgf: string;
+  initialName: string;
 };
 
 type LayoutShortcutId = (typeof LAYOUT_SHORTCUT_IDS)[number];
@@ -194,6 +200,7 @@ export const Layout: React.FC = () => {
     undoToBranchPoint,
     undoToMainBranch,
     makeCurrentNodeMainBranch,
+    makeCurrentMoveFirst,
     findMistake,
     loadGame,
     applySetupStones,
@@ -270,6 +277,7 @@ export const Layout: React.FC = () => {
       undoToBranchPoint: state.undoToBranchPoint,
       undoToMainBranch: state.undoToMainBranch,
       makeCurrentNodeMainBranch: state.makeCurrentNodeMainBranch,
+      makeCurrentMoveFirst: state.makeCurrentMoveFirst,
       findMistake: state.findMistake,
       loadGame: state.loadGame,
       applySetupStones: state.applySetupStones,
@@ -362,6 +370,8 @@ export const Layout: React.FC = () => {
   const [photoBoardInitialFile, setPhotoBoardInitialFile] = useState<File | null>(null);
   const [isPasteSgfOpen, setIsPasteSgfOpen] = useState(false);
   const [saveToLibraryDialog, setSaveToLibraryDialog] = useState<SaveToLibraryDialogState | null>(null);
+  const [saveSgfDialog, setSaveSgfDialog] = useState<SaveSgfDialogState | null>(null);
+  const saveSgfDialogResolveRef = useRef<((saved: boolean) => void) | null>(null);
   const [isUnsavedChangesOpen, setIsUnsavedChangesOpen] = useState(false);
   const [pendingResignPlayer, setPendingResignPlayer] = useState<Player | null>(null);
   const [isClearAnalysisCacheConfirmOpen, setIsClearAnalysisCacheConfirmOpen] = useState(false);
@@ -883,7 +893,7 @@ export const Layout: React.FC = () => {
       }
     }
 
-    // 3) File handler — files opened via the OS ("Open with Web KaTrain").
+    // 3) File handler — files opened via the OS ("Open with Katrain Go").
     const launchQueue = (window as Window & {
       launchQueue?: { setConsumer: (consumer: (params: { files?: Array<{ getFile: () => Promise<File> }> }) => void) => void };
     }).launchQueue;
@@ -966,15 +976,58 @@ export const Layout: React.FC = () => {
     }
   }, [autoSaveRecovery, loadGame, navigateEnd, setLoadedLibraryFile, toast]);
 
-  const handleSaveCurrentSgf = useCallback(async () => {
-    const sgf = generateCurrentSgf();
-    if (await saveLoadedLibraryFile(sgf)) return;
+  const closeSaveSgfDialog = useCallback(() => {
+    setSaveSgfDialog(null);
+    saveSgfDialogResolveRef.current?.(false);
+    saveSgfDialogResolveRef.current = null;
+  }, []);
+
+  const handleSaveSgfToAndroid = useCallback(async (filename: string): Promise<boolean> => {
+    const dialog = saveSgfDialog;
+    if (!dialog) return false;
     try {
+      const androidSave = await saveTextToAndroidDownloads(filename, dialog.sgf);
+      if (!androidSave) {
+        toast('Android SGF storage is unavailable.', 'error');
+        return false;
+      }
+      markCurrentGameCleanAndClearAutoSave(dialog.sgf);
+      toast(`Saved SGF to ${androidSave.path}.`, 'success');
+      setSaveSgfDialog(null);
+      saveSgfDialogResolveRef.current?.(true);
+      saveSgfDialogResolveRef.current = null;
+      return true;
+    } catch (error) {
+      toast(error instanceof Error ? error.message : t('library.failedToDownloadSGF'), 'error');
+      return false;
+    }
+  }, [markCurrentGameCleanAndClearAutoSave, saveSgfDialog, t, toast]);
+
+  const handleSaveCurrentSgf = useCallback(async (): Promise<boolean> => {
+    const sgf = generateCurrentSgf();
+    if (await saveLoadedLibraryFile(sgf)) return true;
+    try {
+      const rootNode = useGameStore.getState().rootNode;
+      if (isAndroidFileSaverAvailable()) {
+        if (saveSgfDialogResolveRef.current) {
+          saveSgfDialogResolveRef.current(false);
+          saveSgfDialogResolveRef.current = null;
+        }
+        setSaveSgfDialog({
+          sgf,
+          initialName: getSgfDownloadFilename(rootNode),
+        });
+        return await new Promise<boolean>((resolve) => {
+          saveSgfDialogResolveRef.current = resolve;
+        });
+      }
       const saved = downloadSgfFromTree(useGameStore.getState().rootNode, sgfExportOptions);
       markCurrentGameCleanAndClearAutoSave(saved);
       toast('Downloaded SGF.', 'success');
+      return true;
     } catch (error) {
       toast(error instanceof Error ? error.message : t('library.failedToDownloadSGF'), 'error');
+      return false;
     }
   }, [generateCurrentSgf, markCurrentGameCleanAndClearAutoSave, saveLoadedLibraryFile, sgfExportOptions, toast, t]);
 
@@ -1039,7 +1092,7 @@ export const Layout: React.FC = () => {
   const prepareForGameReplacement = useCallback(async () => {
     const choice = await confirmReplaceCurrentGame();
     if (choice === 'cancel') return false;
-    if (choice === 'save') await handleSaveCurrentSgf();
+    if (choice === 'save') return await handleSaveCurrentSgf();
     return true;
   }, [confirmReplaceCurrentGame, handleSaveCurrentSgf]);
 
@@ -3051,6 +3104,14 @@ export const Layout: React.FC = () => {
             onSave={handleSaveCopyToLibrary}
           />
         )}
+        {saveSgfDialog && (
+          <SaveSgfDialog
+            open
+            initialName={saveSgfDialog.initialName}
+            onClose={closeSaveSgfDialog}
+            onSave={handleSaveSgfToAndroid}
+          />
+        )}
         {isNewGameOpen && (
           <NewGameModal
             onClose={() => setIsNewGameOpen(false)}
@@ -3401,6 +3462,7 @@ export const Layout: React.FC = () => {
             switchBranch={switchBranch}
             undoToBranchPoint={undoToBranchPoint}
             makeCurrentNodeMainBranch={makeCurrentNodeMainBranch}
+            makeCurrentMoveFirst={makeCurrentMoveFirst}
             passTurn={passTurn}
             onUndo={handleUndo}
             onAiMove={requestAiMove}

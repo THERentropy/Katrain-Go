@@ -1,5 +1,5 @@
 /* ============================================================
-   Web KaTrain — Dashboard redesign (scoped under .wk-dashboard)
+   Katrain Go — Dashboard redesign (scoped under .wk-dashboard)
    DealProof hairline discipline × KaTrain analysis vocabulary
    Ported from the Claude Design handoff bundle. All selectors are
    scoped under .wk-dashboard so they never touch the rest of the app.
@@ -162,8 +162,41 @@
 .wk-dashboard .build-chip:hover { color: var(--ink); background: var(--panel); border-color: var(--line-strong); }
 
 .wk-dashboard .header-divider { width: 1px; height: 22px; background: var(--line); flex: none; }
-.wk-dashboard .header-spacer { flex: 1 1 auto; min-width: 8px; }
+.wk-dashboard .header-spacer { flex: 1 1 0; min-width: 0; }
 .wk-dashboard .dashboard-language-switcher { flex: none; }
+.wk-dashboard .header [data-edit-toolbar-topbar] {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+.wk-dashboard .header [data-edit-toolbar-topbar][data-edit-toolbar-active="true"] {
+  flex: 1 1 clamp(16rem, 30vw, 34rem);
+  min-width: 12.5rem;
+  max-width: none;
+}
+.wk-dashboard .header .edit-toolbar-topbar-content {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+.wk-dashboard .header .edit-toolbar-topbar-tools {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  scrollbar-width: thin;
+}
+.wk-dashboard .header .edit-toolbar-topbar-navigation {
+  flex: 0 1 clamp(9.5rem, 18vw, 15rem);
+  min-width: 9.5rem;
+}
+.wk-dashboard .header .edit-toolbar-topbar-navigation > button {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+}
+.wk-dashboard .header .edit-toolbar-topbar-close {
+  flex: 0 0 2.25rem;
+  width: 2.25rem;
+}
 .wk-dashboard .dashboard-language-switcher > button {
   min-width: 66px;
   background: var(--panel);
@@ -643,7 +676,66 @@
   display: flex; align-items: center; gap: 8px;
   padding: 6px 16px 10px;
   flex-wrap: wrap; row-gap: 6px;
+  position: relative;
 }
+.wk-dashboard .navbar-toggle {
+  display: inline-flex;
+  width: 32px; height: 32px;
+  flex: none;
+  align-items: center; justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--panel);
+  color: var(--muted);
+  margin-left: auto;
+}
+.wk-dashboard .navbar-toggle:hover { background: var(--panel-soft); color: var(--ink); }
+.wk-dashboard .navbar-toggle:focus-visible { outline: 2px solid color-mix(in srgb, var(--ui-accent) 55%, var(--ui-panel)); outline-offset: 2px; }
+.wk-dashboard .navbar[data-controlbar="closed"] {
+  justify-content: flex-end;
+  min-height: 42px;
+  padding-top: 4px;
+  padding-bottom: 6px;
+}
+.wk-dashboard .navbar[data-controlbar="closed"] > :not(.navbar-toggle) { display: none; }
+.wk-dashboard .navbar[data-controlbar="closed"] .navbar-toggle { display: inline-flex; }
+.wk-dashboard .move-options { position: relative; display: inline-flex; align-items: center; }
+.wk-dashboard .move-options-toggle { width: auto; min-width: 54px; padding: 0 7px; gap: 4px; }
+.wk-dashboard .move-options-toggle.active { background: var(--panel-soft); color: var(--ink); border-color: var(--line); }
+.wk-dashboard .move-options-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 60;
+  width: 220px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--panel);
+  box-shadow: var(--shadow-pop);
+}
+.wk-dashboard .move-options-status {
+  padding: 2px 4px 8px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.wk-dashboard .move-options-action {
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--panel-soft);
+  color: var(--ink-soft);
+  font-size: 12px;
+  text-align: left;
+}
+.wk-dashboard .move-options-action:hover { background: var(--panel); color: var(--ink); }
+.wk-dashboard .move-options-action:disabled { cursor: not-allowed; opacity: .4; }
 .wk-dashboard .navbar .navgroup { display: flex; align-items: center; gap: 2px; }
 .wk-dashboard .navbtn {
   width: 34px; height: 34px;

@@ -122,6 +122,7 @@ interface GameStore extends GameState {
   undoToBranchPoint: () => void;
   undoToMainBranch: () => void;
   makeCurrentNodeMainBranch: () => void;
+  makeCurrentMoveFirst: () => void;
   shiftCurrentVariation: (direction: 'left' | 'right') => void;
   findMistake: (direction: 'undo' | 'redo') => void;
   deleteCurrentNode: () => void;
@@ -1007,7 +1008,7 @@ const initialGameState: GameState = {
     komi: 6.5
 };
 const initialRoot = createNode(null, null, initialGameState, createRootNodeId());
-initialRoot.properties = { RU: [rulesToSgfRu('japanese')] };
+initialRoot.properties = { RU: [rulesToSgfRu('chinese')] };
 
 const defaultSettings: GameSettings = {
   appLocale: 'zh',
@@ -1016,6 +1017,7 @@ const defaultSettings: GameSettings = {
   showMoveNumbers: false,
   showBoardControls: true,
   showAnalysisBar: true,
+  editKeepLastMoveAsFirstBranch: false,
   noteFontScale: 1,
   fuzzyStonePlacement: true,
   showNextMovePreview: true,
@@ -1037,7 +1039,7 @@ const defaultSettings: GameSettings = {
   loadSgfRewind: true,
   loadSgfFastAnalysis: false,
   animPvTimeSeconds: 0.5,
-  gameRules: 'japanese',
+  gameRules: 'chinese',
   trainerLowVisits: 25,
   trainerTheme: 'theme:normal',
   trainerEvalThresholds: [12, 6, 3, 1.5, 0.5, 0],
@@ -3136,7 +3138,13 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
     const newNode = createNode(state.currentNode, move, newGameState);
     const history = !isLoad && state.isEditMode ? pushEditHistory(state) : {};
-    state.currentNode.children.push(newNode);
+    if (state.isEditMode && state.settings.editKeepLastMoveAsFirstBranch) {
+      // In editing mode, a newly entered alternative becomes the only first
+      // variation when this preference is enabled.
+      state.currentNode.children = [newNode];
+    } else {
+      state.currentNode.children.push(newNode);
+    }
 
     set({
       ...history,
@@ -4094,6 +4102,51 @@ export const useGameStore = create<GameStore>((set, get) => ({
           node = parent;
       }
       return { ...history, treeVersion: state.treeVersion + 1 };
+  }),
+
+  makeCurrentMoveFirst: () => set((state) => {
+    const selected = state.currentNode;
+    if (!selected.parent) {
+      return { notification: { message: '当前已经是第零手。', type: 'info' } };
+    }
+
+    const history = pushEditHistory(state);
+    const rootState: GameState = {
+      ...cloneGameState(selected.gameState),
+      moveHistory: [],
+      capturedBlack: 0,
+      capturedWhite: 0,
+    };
+    const boardSize = getBoardSizeFromBoard(rootState.board);
+    const newRoot = createNode(null, null, rootState, createRootNodeId());
+    newRoot.properties = cloneNodeProperties(state.rootNode.properties);
+    for (const [key, values] of Object.entries(selected.properties ?? {})) {
+      if (key !== 'B' && key !== 'W') newRoot.properties[key] = [...values];
+    }
+    delete newRoot.properties.B;
+    delete newRoot.properties.W;
+    syncRootSetupPropertiesFromBoard(newRoot.properties, rootState.board, boardSize, 0);
+    newRoot.properties.PL = [rootState.currentPlayer === 'black' ? 'B' : 'W'];
+
+    newRoot.children = selected.children.map((child) => cloneGameNodeTree(child, newRoot));
+    rebuildDescendants(newRoot);
+
+    return {
+      ...history,
+      rootNode: newRoot,
+      currentNode: newRoot,
+      board: newRoot.gameState.board,
+      currentPlayer: newRoot.gameState.currentPlayer,
+      moveHistory: newRoot.gameState.moveHistory,
+      capturedBlack: newRoot.gameState.capturedBlack,
+      capturedWhite: newRoot.gameState.capturedWhite,
+      komi: newRoot.gameState.komi,
+      analysisData: newRoot.analysis || null,
+      analysisCacheSize: getAnalysisCacheSize(newRoot),
+      activeBranchChildIds: {},
+      treeVersion: state.treeVersion + 1,
+      notification: { message: '已将当前局面设为第零手。', type: 'success' },
+    };
   }),
 
   shiftCurrentVariation: (direction) => set((state) => {

@@ -107,6 +107,7 @@ export interface DesktopDashboardProps {
   switchBranch: (dir: 1 | -1) => void;
   undoToBranchPoint: () => void;
   makeCurrentNodeMainBranch: () => void;
+  makeCurrentMoveFirst: () => void;
   passTurn: () => void;
   onUndo: () => void;
   onAiMove: () => void;
@@ -184,6 +185,7 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = (props) => {
     startQuickGameAnalysis, startFastGameAnalysis, stopGameAnalysis, onClearAnalysisCache, onOpenGameReport,
     navigateBack, navigateForward, navigateStart, navigateEnd, navigateToMove,
     jumpBack, jumpForward, findMistake, rotateBoard, switchBranch, undoToBranchPoint, makeCurrentNodeMainBranch,
+    makeCurrentMoveFirst,
     passTurn, onUndo, onAiMove, onResign, onPlayBest,
     onNewGame, onSaveSgf, onCopySgf, onSaveToLibrary, onLoadSgf, onPasteSgf, onScanBoard,
     onSettings, onCommandPalette, onKeyboardHelp, onAbout,
@@ -200,12 +202,18 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = (props) => {
   const [commandbarOpen, setCommandbarOpen] = useState(() => {
     return readLocalStorage('web-katrain:dash_commandbar_open:v1') !== 'false';
   });
+  const [controlbarOpen, setControlbarOpen] = useState(() => {
+    return readLocalStorage('web-katrain:dash_controlbar_open:v1') !== 'false';
+  });
   useEffect(() => {
     writeLocalStorage('web-katrain:dash_gamestrip_open:v1', String(gamestripOpen));
   }, [gamestripOpen]);
   useEffect(() => {
     writeLocalStorage('web-katrain:dash_commandbar_open:v1', String(commandbarOpen));
   }, [commandbarOpen]);
+  useEffect(() => {
+    writeLocalStorage('web-katrain:dash_controlbar_open:v1', String(controlbarOpen));
+  }, [controlbarOpen]);
   const [legend, setLegend] = useState({ winrate: true, score: true });
   const [legendOpen, setLegendOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -224,7 +232,12 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = (props) => {
   const wideLibraryOpenRef = useRef(initialWideLibraryOpen);
   const [pop, setPop] = useState<{ id: PopoverId; rect: DOMRect } | null>(null);
   const [moveInputDraft, setMoveInputDraft] = useState<string | null>(null);
+  const [moveOptionsOpen, setMoveOptionsOpen] = useState(false);
   const moveInputValue = moveInputDraft ?? String(moveCount);
+
+  useEffect(() => {
+    if (!controlbarOpen) setMoveOptionsOpen(false);
+  }, [controlbarOpen]);
 
   // ---- first-run hero ----
   const [heroDismissed, setHeroDismissed] = useState(() => {
@@ -393,13 +406,14 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = (props) => {
       data-focus={focusMode ? t('common.on') : t('common.off')}
       data-gamestrip={gamestripOpen ? 'open' : 'closed'}
       data-commandbar={commandbarOpen ? 'open' : 'closed'}
+      data-controlbar={controlbarOpen ? 'open' : 'closed'}
       style={dashboardStyle}
     >
       {/* ============ Header ============ */}
       <header className="header">
         <div className="brand">
           <span className="brand-mark" aria-hidden="true" />
-          <span className="brand-name">Web <b>KaTrain</b></span>
+          <span className="brand-name">Katrain <b>Go</b></span>
           {APP_COMMIT_URL ? (
             <a
               href={APP_COMMIT_URL}
@@ -714,7 +728,7 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = (props) => {
           )}
 
           {/* Nav bar */}
-          <div className="navbar">
+          <div className="navbar" data-controlbar={controlbarOpen ? 'open' : 'closed'}>
             <button type="button" className="pass-btn" title={t('common.passLabel')} onClick={passTurn}>{t('common.pass')}</button>
             <div className="navgroup">
               <button type="button" className="navbtn navbtn-pair" title={t('analysis.previousMistake')} aria-label={t('analysis.previousMistake')} onClick={() => findMistake(-1)}><Icon name="chevL" size={11} /><span className="mistake-dot" /></button>
@@ -767,6 +781,38 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = (props) => {
             <div className="navgroup">
               <button type="button" className="navbtn navbtn-pair" title={t('analysis.nextMistake')} aria-label={t('analysis.nextMistake')} onClick={() => findMistake(1)}><span className="mistake-dot" /><Icon name="chevR" size={11} /></button>
               <button type="button" className="navbtn" title={t('board.rotateBoard')} onClick={rotateBoard}><Icon name="rotate" size={15} /></button>
+              <div className="move-options">
+                <button
+                  type="button"
+                  className={`navbtn move-options-toggle${moveOptionsOpen ? ' active' : ''}`}
+                  title={t('common.moveOptions')}
+                  aria-label={t('common.moveOptions')}
+                  aria-haspopup="dialog"
+                  aria-expanded={moveOptionsOpen}
+                  onClick={() => setMoveOptionsOpen((open) => !open)}
+                >
+                  <Icon name="list" size={14} />
+                  <span>{t('common.move')}</span>
+                </button>
+                {moveOptionsOpen && (
+                  <div className="move-options-popover" role="dialog" aria-label={t('common.moveOptions')}>
+                    <div className="move-options-status">{t('common.moveOf', { current: moveCount, total: totalMoves })}</div>
+                    <button
+                      type="button"
+                      className="move-options-action"
+                      disabled={!currentNode.parent}
+                      title={t('common.setCurrentMoveAsFirst')}
+                      onClick={() => {
+                        setMoveOptionsOpen(false);
+                        makeCurrentMoveFirst();
+                      }}
+                    >
+                      <Icon name="skipBack" size={13} />
+                      <span>{t('common.setCurrentMoveAsFirst')}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
             <span className="nav-divider" />
             <div className="board-tools">
@@ -803,6 +849,16 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = (props) => {
                 </>
               )}
             </div>
+            <button
+              type="button"
+              className="navbar-toggle"
+              title={controlbarOpen ? t('common.hideBottomControls') : t('common.showBottomControls')}
+              aria-label={controlbarOpen ? t('common.hideBottomControls') : t('common.showBottomControls')}
+              aria-expanded={controlbarOpen}
+              onClick={() => setControlbarOpen((open) => !open)}
+            >
+              <Icon name={controlbarOpen ? 'chevD' : 'chevU'} size={13} />
+            </button>
           </div>
         </main>
 

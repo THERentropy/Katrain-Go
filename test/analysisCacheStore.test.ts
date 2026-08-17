@@ -148,6 +148,7 @@ describe('analysis cache store actions', () => {
   });
 
   it('routes SGF RU edits through rules settings and analysis invalidation', async () => {
+    useGameStore.getState().updateSettings({ gameRules: 'japanese' });
     useGameStore.getState().playMove(3, 3);
     const root = useGameStore.getState().rootNode;
     const current = useGameStore.getState().currentNode;

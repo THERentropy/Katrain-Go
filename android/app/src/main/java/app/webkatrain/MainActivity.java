@@ -16,6 +16,7 @@ public class MainActivity extends BridgeActivity {
         // is created inside BridgeActivity.onCreate, so registering after
         // super would never reach the JS side (Capacitor.Plugins.KataGoNpu).
         registerPlugin(KataGoNpuPlugin.class);
+        registerPlugin(AndroidFileSaverPlugin.class);
         super.onCreate(savedInstanceState);
         hideStatusBar();
     }

@@ -1007,7 +1007,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                                                     onChange={(e) => updateSettings({ gameRules: e.target.value as GameSettings['gameRules'] })}
                                                     className={selectClass}
                                                 >
-                                                    <option value="japanese">{t('common.japaneseKatrainDefault')}</option>
+                                                    <option value="japanese">{t('common.japanese')}</option>
                                                     <option value="chinese">{t('common.chinese')}</option>
                                                     <option value="korean">{t('common.korean')}</option>
                                                 </select>

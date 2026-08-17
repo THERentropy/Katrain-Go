@@ -120,7 +120,7 @@ export const buildMoveSequenceSgf = (
     'GM[1]',
     'FF[4]',
     'CA[UTF-8]',
-    'AP[web-KaTrain:video-board]',
+    'AP[Katrain Go:video-board]',
     `SZ[${boardSize}]`,
     `KM[${Number.isFinite(komi) ? komi : 6.5}]`,
     'GN[Video board capture]',

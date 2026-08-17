@@ -119,7 +119,7 @@ export class AppErrorBoundary extends React.Component<AppErrorBoundaryProps, App
               <FaExclamationTriangle aria-hidden="true" />
             </div>
             <div className="min-w-0 flex-1">
-              <h1 className="text-lg font-semibold">Web KaTrain 遇到意外错误</h1>
+              <h1 className="text-lg font-semibold">Katrain Go 遇到意外错误</h1>
               <p className="mt-2 text-sm text-[var(--ui-text-muted)]">
                 Your browser captured diagnostics so the problem can be inspected without losing the trail.
               </p>

@@ -1,4 +1,5 @@
-export const APP_REPOSITORY_URL = 'https://github.com/Sir-Teo/web-katrain';
+export const APP_REPOSITORY_URL = 'https://github.com/THERentropy/Katrain-Go';
+export const APP_REPOSITORY_LABEL = 'THERentropy/Katrain-Go';
 
 export interface VersionMetadata {
   name: string;
@@ -21,7 +22,7 @@ export function createVersionMetadata({
   buildDate: string;
 }): VersionMetadata {
   return {
-    name: 'web-KaTrain',
+    name: 'Katrain Go',
     version,
     gitHash: commit,
     commitDate,

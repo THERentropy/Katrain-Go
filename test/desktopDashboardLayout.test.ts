@@ -114,6 +114,29 @@ describe('desktop dashboard layout', () => {
     expect(moveCounterBlock).toContain('e.currentTarget.blur()');
   });
 
+  it('keeps edit navigation fixed while the topbar tools can scroll', () => {
+    const toolbarSource = readFileSync('src/components/EditToolbar.tsx', 'utf8');
+    const css = readFileSync('src/components/dashboard/dashboard.css', 'utf8');
+
+    expect(toolbarSource).toContain('data-edit-toolbar-active={isEditMode ? \'true\' : \'false\'}');
+    expect(toolbarSource).toContain('edit-toolbar-topbar-tools');
+    expect(toolbarSource).toContain('edit-toolbar-topbar-navigation');
+    expect(css).toContain('.wk-dashboard .header [data-edit-toolbar-topbar][data-edit-toolbar-active="true"]');
+    expect(css).toContain('.wk-dashboard .header .edit-toolbar-topbar-tools');
+    expect(css).toContain('.wk-dashboard .header .edit-toolbar-topbar-navigation');
+  });
+
+  it('keeps the desktop controlbar collapse affordance available', () => {
+    const dashboardSource = readFileSync('src/components/dashboard/DesktopDashboard.tsx', 'utf8');
+    const css = readFileSync('src/components/dashboard/dashboard.css', 'utf8');
+
+    expect(dashboardSource).toContain('web-katrain:dash_controlbar_open:v1');
+    expect(dashboardSource).toContain('className="navbar-toggle"');
+    expect(dashboardSource).toContain("t('common.hideBottomControls')");
+    expect(dashboardSource).toContain("t('common.showBottomControls')");
+    expect(css).toContain('.wk-dashboard .navbar[data-controlbar="closed"] > :not(.navbar-toggle)');
+  });
+
   it('renders desktop branch indices with the shared one-based branch model', () => {
     const dashboardSource = readFileSync('src/components/dashboard/DesktopDashboard.tsx', 'utf8');
     const gameTreeStart = dashboardSource.indexOf('{/* Game tree */}');
